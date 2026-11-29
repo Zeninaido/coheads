@@ -181,6 +181,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const citation = current.length
     ? `${project.name}案件（${approvals.join('・')}承認記録）`
     : `${project.name}案件（承認済みの決定なし）`;
+  const usedMemory = memoryLine({ current, previous, documents, history, docCandidates, candidates, conflict });
 
   return {
     ...base,
@@ -196,8 +197,40 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     docCandidates,
     ...(history ? { history } : {}),
     citation,
+    ...(usedMemory ? { memoryLine: usedMemory } : {}),
     truncated,
   };
+}
+
+/**
+ * One line that says which of the team's records an answer rests on (SC-32): the decisions with their approval days,
+ * how much of the history and how many documents, and the old or unapproved values that were not used.
+ * Only when something was found; an unknown project or an empty one gets no line.
+ */
+export function memoryLine(m: {
+  current: Decision[]; previous: Decision[]; documents: AnnotatedDocument[];
+  history?: { entries: import('./history').HistoryEntry[] }; docCandidates: DocCandidate[]; candidates: Decision[]; conflict?: MoneyConflict;
+}): string | undefined {
+  const entries = m.history?.entries ?? [];
+  if (!m.current.length && !entries.length && !m.documents.length) return undefined;
+  const MAX = 4;
+  const parts = m.current.slice(0, MAX).map(d => `${d.label} ${fmtValue(d)}（${mmdd(localDate(d.approvedAt))}承認）`);
+  if (m.current.length > MAX) parts.push(`ほかの決定${m.current.length - MAX}件`);
+  if (!m.current.length) parts.push('承認済みの決定はまだなし');
+  if (entries.length) parts.push(`これまでの記録${entries.length}件（${mmdd(entries[0].date)}〜${mmdd(entries[entries.length - 1].date)}）`);
+  const docs = new Set([...m.documents.map(d => d.source.uri), ...entries.filter(e => e.kind === 'document').map(e => e.source?.docId)].filter(Boolean));
+  if (docs.size) parts.push(`資料${docs.size}件`);
+  // What the records kept out of the answer.
+  const notUsed: string[] = [];
+  const staleTopics = new Set(m.documents.flatMap(d => d.annotations.filter(a => a.kind === 'superseded_value').map(a => a.decisionId)));
+  for (const cur of m.current.filter(c => staleTopics.has(c.id))) {
+    const old = m.previous.find(p => p.topicKey === cur.topicKey);
+    if (old) notUsed.push(`資料にある古い${fmtValue(old)}は現行として使っていません`);
+  }
+  for (const c of m.docCandidates) notUsed.push(`資料にある${yen(c.draft.amount)}はチームで未承認のため使っていません`);
+  for (const c of m.candidates.filter(c => c.value.type === 'money')) notUsed.push(`承認待ちの${fmtValue(c)}は使っていません`);
+  if (m.conflict) notUsed.push(`${m.conflict.label}は資料どうしで食い違っていて、チームで承認された金額はまだありません`);
+  return `チームの記録から：${[parts.join('、'), ...notUsed].join('。')}`;
 }
 
 /** Candidates read from a project's documents (S20), for the approval page. */

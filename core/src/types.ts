@@ -127,6 +127,8 @@ export interface ContextPack {
   /** The project's story in date order, when the request asks about it ("これまでの経緯"). */
   history?: { entries: import('./history').HistoryEntry[]; omitted: number };
   citation: string;
+  /** One line for the end of an answer that used the team's records (SC-32). Absent when nothing was found. */
+  memoryLine?: string;
   ceiling: Classification;
   truncated: boolean;
 }
