@@ -109,3 +109,23 @@ export function renderDocumentText(d: { found: boolean } & Record<string, any>):
   lines.push('', '■ 本文', d.body);
   return lines.join('\n');
 }
+
+/**
+ * What a person pastes into another AI (ChatGPT, an in-house AI) from the approval page. Unlike a tool result,
+ * this is the person's own message, so it says how to use the records, and ends with what they want done.
+ * The same rules as the server instructions, short: the current decisions win, keep the unsettled unsettled,
+ * the one-line summary goes under the answer but never into text for the client, and no system names.
+ */
+export function renderPasteText(p: ContextPack, request?: string): string {
+  const guide = [
+    '以下は、私のチームで承認された決定と、案件の資料です。これを踏まえて、最後の依頼に答えてください。',
+    '- 「現行の決定」を正として使ってください。「失効した旧決定」や「現行ではない」とされた値、未承認の候補は、現行として書かないでください。',
+    '- 「未確定」の事項は確定として書かず、書くときは「未確定」と添えてください。日付や金額を推測で埋めないでください。',
+    '- 「これまでの経緯」があれば、日付の順に、チームで承認された決定と、資料に書かれただけのこと（意見・案・未確定）を分けて説明してください。理由は、記録や資料にあるものだけを使ってください。',
+    '- 決定を使ったら、出典を案件名と承認日で示してください（例：A社案件、11/24承認）。',
+    '- この記録を使って答えたら、答えの最後に「■ 使った記録のまとめ（1行）」の1行を添えてください（使わなかった項目は削る）。取引先あての文面（メールや見積の本文）の中には入れないでください。',
+  ].join('\n');
+  const parts = [guide, '', '---', renderCopyText(p), '---'];
+  parts.push('', request ? `依頼：${request}` : '依頼：（ここに頼みたいことを書いてください）');
+  return parts.join('\n');
+}

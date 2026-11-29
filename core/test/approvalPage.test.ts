@@ -76,10 +76,31 @@ describe('approval page', () => {
     expect(html).toContain('<option value="A社">A社</option>');
     const copy = await get('/copy?project=' + encodeURIComponent('A社'));
     const text = /<textarea id="copytext" readonly>([\s\S]*?)<\/textarea>/.exec(copy)![1];
-    expect(text.startsWith('【チームの決定】案件：A社')).toBe(true);
+    expect(text).toContain('【チームの決定】案件：A社');
+    expect(text.trimEnd().endsWith('依頼：（ここに頼みたいことを書いてください）')).toBe(true);
     expect(text).toContain('提案書v1');
     expect(text).not.toContain('Coheads');
     expect(copy).not.toContain('社外秘の案件です'); // an internal project: no extra confirmation
+  });
+
+  test('with a request, the text follows it (history, the summary line) and ends with the request; the project can come from it', async () => {
+    const unesc = (h: string) => /<textarea id="copytext" readonly>([\s\S]*?)<\/textarea>/.exec(h)![1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+    const q = 'A社とはこれまでどういう経緯？';
+    const text = unesc(await get('/copy?q=' + encodeURIComponent(q)));
+    expect(text.startsWith('以下は、私のチームで承認された決定と、案件の資料です。')).toBe(true);
+    expect(text).toContain('■ これまでの経緯（古い順）');
+    expect(text).toContain('■ 使った記録のまとめ（1行）\n- チームの記録から：');
+    expect(text).toContain('取引先あての文面（メールや見積の本文）の中には入れないでください');
+    expect(text.trimEnd().endsWith(`依頼：${q}`)).toBe(true);
+    expect(text).not.toMatch(/Coheads|台帳|get_context/);
+    // An ordinary request gets no history.
+    expect(unesc(await get('/copy?project=' + encodeURIComponent('A社') + '&q=' + encodeURIComponent('見積のメールを書いて')))).not.toContain('■ これまでの経緯');
+  });
+
+  test('a request that names no known project asks to choose one', async () => {
+    const html = await get('/copy?q=' + encodeURIComponent('来週の定例会議のアジェンダ'));
+    expect(html).toContain('頼みたいことから案件が分かりませんでした');
+    expect(html).not.toContain('id="copytext"');
   });
 
   test('what reached the AI is listed in plain words, with the project and the documents', async () => {
