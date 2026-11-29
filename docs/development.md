@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | L1 自動テスト | コードの正しさ（台帳、権限、検索、食い違い、共有フォルダ、評価の仕組み）。配布物の拡張機能を Windows の Node で起動し、資料の読み込み・保存場所・承認ページ・データの消去を確かめる（`scripts/extension-check.mjs`） | `core/test/`、CI（Linux と Windows）が PR ごとに回す | 毎回 |
 | L2 挙動の評価 | AI が場面ごとに正しく動くか。条件を固定し、同じ依頼を回数をそろえて回す | `eval/behavior/`。Claude Code の `claude -p` で回す | AI に渡す文言を変えたとき、版を出す前 |
-| L3 Desktop の確認 | Desktop のチャットで呼ばれるか、画面に何が出るか、承認ページ | [docs/verification/desktop-checklist.md](verification/desktop-checklist.md) | 版を出す前 |
+| L3 Mac での手の確認 | Claude Code が動かせない画面の見え方だけ（Desktop のチャットでの答えの見え方、承認ページの見え方など）。動き（呼ばれるか、記録されるか）は L1・L2 とふだんの自分使いで確かめる | [docs/verification/desktop-checklist.md](verification/desktop-checklist.md) | 版を出す前に1回だけ |
 
 L2 と L3 の結果は、どちらも記録に残す。L3 は1回ずつなので、L3 だけを根拠に仕様を決めない。気になる動きは L2 のケースにして回数で確かめる。
 
@@ -47,7 +47,7 @@ L2 と L3 の結果は、どちらも記録に残す。L3 は1回ずつなので
 1. `CHANGELOG.md` の「未リリース」を、版の番号と日付の節にする。
 2. `bun run version:set X.Y.Z`
 3. L2 は、前の版から触ったケースを3回ずつ回す（`bun run eval --suite core --cases a,b --runs 3`、プロジェクトの指示に関わるものは `--suite project`）。スイート全体（core、project）を通すときは、回数とかかる量を先に開発者に聞く。結果（`eval/behavior/results/X.Y.Z/`）をコミットする。不合格のケースがあれば、直すか、理由を CHANGELOG に書いて出すかを判断する。
-4. Mac で配布物を作り、L3 を確かめる。記録を `docs/verification/desktop-checklist.md` に足す。
+4. Mac で配布物を作る。L3 は、この版で変わった画面の見え方だけを、開発者に1回だけ見てもらう（なければ省く）。記録を `docs/verification/desktop-checklist.md` に足す。
 5. PR をマージしたら、タグ `vX.Y.Z` を付けて push する。GitHub Actions がリリースを作り、`coheads.mcpb` と `coheads-plugin.zip` を添付する。
 
 ## 利用者への届け方（SC-24）

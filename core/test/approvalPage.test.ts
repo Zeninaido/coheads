@@ -171,3 +171,36 @@ describe('approval page (demo)', () => {
     } finally { demo.kill(); }
   }, 30000);
 });
+
+describe('approval page (approve all)', () => {
+  // Several candidates (e.g. a first set of decisions written in one go) are approved with one press.
+  test('the candidates shown can be approved at once; only those shown, and only by an approver', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coheads-page-all-'));
+    mkdirSync(join(dir, '開発'));
+    const { writeEvent } = await import('../src/sharedLedger');
+    const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'];
+    ids.forEach((id, i) => writeEvent(dir, { v: 1, type: 'proposed', at: `2026-11-30T09:00:0${i}.000Z`, by: '下書き', decisionId: id,
+      projectId: '開発', topicKey: `topic.t${i}`, label: `決め事${i}`, value: { type: 'text', text: `内容${i}` }, sources: [] }));
+    const p = port + 2;
+    const env: Record<string, string> = { ...process.env as Record<string, string>, SB_FOLDER: dir, SB_DATA_DIR: join(mkdtempSync(join(tmpdir(), 'coheads-all-')), 'd'), SB_USER: '鈴木', SB_APPROVAL_PORT: String(p) };
+    delete env.SB_DATABASE_URL; delete env.SB_ENGINE;
+    const srv = spawn(process.execPath, ['run', join(import.meta.dir, 'fixtures', 'approval-server.ts')], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+      await new Promise<void>(r => srv.stdout!.once('data', () => r()));
+      let page = '';
+      for (let i = 0; i < 100 && !page; i++) { try { page = await (await fetch(`http://127.0.0.1:${p}/`)).text(); } catch { await Bun.sleep(100); } }
+      expect(page).toContain('まとめて承認する（3件）');
+      const t = /name="t" value="([0-9a-f]+)"/.exec(page)![1];
+      const body = new URLSearchParams({ t });
+      for (const id of ids.slice(0, 2)) body.append('id', id); // the third arrived after the page was shown
+      body.append('id', 'no-such-id');
+      const after = await (await fetch(`http://127.0.0.1:${p}/decide-all`, { method: 'POST', body })).text();
+      expect(after).toContain('2件を承認しました。1件は');
+      expect(after).toContain('決め事2');
+      expect(after).not.toContain('まとめて承認する');
+      const approved = readdirSync(join(dir, '.coheads', 'events')).map(n => JSON.parse(readFileSync(join(dir, '.coheads', 'events', n), 'utf8')))
+        .filter(e => e.type === 'approved').map(e => e.decisionId).sort();
+      expect(approved).toEqual(ids.slice(0, 2));
+    } finally { srv.kill(); }
+  }, 30000);
+});
