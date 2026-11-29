@@ -77,7 +77,7 @@ try {
   server.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   check('starts on Node and answers', init?.serverInfo, `${init?.serverInfo?.name} ${init?.serverInfo?.version} on Node ${process.version}, ${process.platform}`);
   const tools = (await rpc('tools/list', {})).tools.map(t => t.name);
-  check('offers the three tools', ['get_context', 'get_document', 'propose_decision'].every(t => tools.includes(t)), tools.join(', '));
+  check('offers the four tools', ['get_context', 'get_document', 'propose_decision', 'save_note'].every(t => tools.includes(t)), tools.join(', '));
 
   // 2. Reads the folder (Japanese names, a space, Word and PDF) and answers from it.
   const ctx = await tool('get_context', { request: 'A社に送る見積のメールを書いて' });
@@ -110,6 +110,16 @@ try {
   const proposed = await tool('propose_decision', { project: 'A社', label: '提案価格', amount_yen: 130000, period: 'monthly', tax: 'excluded' });
   check('after recording a candidate, says who may approve and where', proposed.includes('承認できる人：鈴木、佐藤') && proposed.includes('自分のパソコンで同じアドレスを開く'));
   check('what reached the AI is listed', (await (await fetch(page + '/log')).text()).includes('AI がチームの決定と資料を確かめた'));
+
+  // 5b. A note from a conversation: shown first (nothing written), then written into the project's folder, then in the history.
+  const notes = () => readdirSync(project).filter(n => n.includes('メモ'));
+  const note = { project: 'A社', title: '田中様との打ち合わせ', body: '- 稼働日程は12月中旬までに決まる。', date: '2026-11-29' };
+  const preview = await tool('save_note', note);
+  check('a note is shown before it is saved', preview.includes('まだ保存していません') && preview.includes('残した人：鈴木') && notes().length === 0);
+  const saved = await tool('save_note', { ...note, confirmed: true });
+  check('a note is saved in the project folder (Japanese names)', saved.includes('保存しました') && notes().length === 1, notes().join(', '));
+  const hist = await tool('get_context', { request: 'A社とはこれまでどういう経緯？' });
+  check('the note is in the history', hist.includes('■ これまでの経緯') && hist.includes('資料「田中様との打ち合わせ」'));
 
   // 6. Deleting this computer's data works while the extension keeps running (files must not stay locked).
   const cleared = await form({ path: '/data/clear', fields: { t: token, ok: '1' } });

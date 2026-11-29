@@ -14,6 +14,8 @@ import { DATA_DIR, DEMO_USER, FOLDER, folderProjectIds, LOCAL_USER, MODE, update
 import { APPROVAL_URL, startApprovalPage } from './approvalPage';
 import { recordAndApply, teamState } from './sharedLedger';
 import { approvalGuide } from './renderers/approvalGuide';
+import { noteText, writeNote } from './notes';
+import { can } from './permissions';
 import { randomUUID } from 'node:crypto';
 
 // Anything that kills the server is written to stderr and to .data/mcp-error.log, so a client's
@@ -78,6 +80,7 @@ const server = new McpServer(
       '確かめている途中の経過（「チームの決定を確認してから」など）は、利用者に書かないでください。確かめた結果だけを、中身で伝えてください。',
       '取引先あての文面に、価格などを変えた理由を書くときは、チームの記録か資料に「その変更の理由」として書かれていることだけを使ってください。ほかの金額のときの理由を流用しないでください。理由が見つからなければ、理由は書かずに、書くかどうかと中身を利用者に確かめてください。',
       '返された「注意」に、チームの誰かが新しい版を使っているというお知らせがあれば、拡張機能を新しい版に更新するよう、利用者に一度だけ伝えてください（手順は承認ページの「新しい版」のタブ）。取引先あての文面には入れないでください。',
+      '利用者が打ち合わせの内容などを「残しておいて」と頼んだら、save_note で案件のメモとして残してください。まず文面を見せて確かめ、利用者が話したことだけを書きます。メモの中の決定は、別に候補として記録しないと決定になりません。',
       '会話の中で新しい決定が出たら、記録するかを利用者に聞き、望まれたら propose_decision で候補として登録してください。資料の食い違いに「候補の下書き」があれば、その値と根拠の資料IDをそのまま使えます。決めた理由が会話や資料に理由として書かれていれば reason に渡し、なければ省いてください（理由を作らないでください）。取引先のメールなどに引用された金額は、決定の根拠にしないでください。承認は人が別に行います。',
     ].join('\n'),
   },
@@ -230,6 +233,44 @@ if (!PLAIN) server.registerTool(
         (APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, project), APPROVAL_URL, !!FOLDER) : '');
     });
     return { content: [{ type: 'text', text: msg }] };
+  },
+);
+
+if (!PLAIN) server.registerTool(
+  'save_note',
+  {
+    title: 'チームのメモを残す',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description:
+      '利用者が会話で話した打ち合わせの内容・先方の反応・次にやることなどを、案件の資料フォルダに日付つきのメモとして残す。チームのメンバー全員の AI に届き、これまでの経緯にも並ぶ。' +
+      '利用者が「残しておいて」「メモして」などと頼んだときに使う。書くのは利用者が話したことだけ（推測や補足を足さない）。' +
+      'まず confirmed を付けずに呼ぶと、保存される文面が返る（まだ保存しない）。それを利用者に見せ、よいと言われたら、同じ内容で confirmed: true を付けてもう一度呼ぶ。' +
+      'メモの中の決定は、それだけでは決定にならない。決定として残すなら、別に propose_decision で候補として記録する。',
+    inputSchema: {
+      project: z.string().describe('案件ID か案件名（例 A社）'),
+      title: z.string().describe('メモの題（例 A社 田中様との打ち合わせ）'),
+      body: z.string().describe('メモの中身。利用者が話したことを、箇条書きの短い文で'),
+      date: z.string().optional().describe('何の日のメモか YYYY-MM-DD（打ち合わせの日など）。省くと今日'),
+      confirmed: z.boolean().optional().describe('利用者が文面を見て、保存してよいと言ったときだけ true'),
+    },
+  },
+  async ({ project, title, body, date, confirmed }) => {
+    const text = await withStore(async (db, folder) => {
+      if (!FOLDER) return 'メモは保存できません。資料フォルダが選ばれていない（デモの）ときは、残す先がありません。拡張機能の設定で資料フォルダを選ぶと残せます。';
+      const projectId = await resolveProjectId(db, project);
+      if (!folderProjectIds().includes(projectId)) return `「${project}」という案件は、資料フォルダにありません。案件名を確かめてください（資料フォルダの中のフォルダが1つずつ案件です）。`;
+      if (!(await can(db, USER, 'member', projectId)) && !(await can(db, USER, 'approver', projectId))) return 'この案件にメモを残す権限がありません。';
+      const input = { projectId, title, body, by: USER, date };
+      if (!confirmed) {
+        await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'save_note', projectId, request: { project, title, date, confirmed: false }, returned: { preview: true } });
+        return `まだ保存していません。次の文面で、案件「${projectId}」のフォルダに保存します。利用者に見せて、よければ同じ内容で confirmed: true を付けて呼んでください。\n\n${noteText(input)}`;
+      }
+      const saved = writeNote(FOLDER, input);
+      await folder.ingest();
+      await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'save_note', projectId, request: { project, title, date, confirmed: true }, returned: { saved: saved.relative } });
+      return `保存しました：${saved.relative}。チームのメンバーの AI にも届き、これまでの経緯に並びます。メモの中に決まったことがあれば、それはまだ決定ではありません。決定として残すかを利用者に聞いてください。`;
+    });
+    return { content: [{ type: 'text', text }] };
   },
 );
 
