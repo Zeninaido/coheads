@@ -33,6 +33,27 @@ export interface ContextRequest {
 const SEARCH_MATCH_RELEVANT = Number(process.env.SB_SEARCH_MATCH_RELEVANT ?? 0.05);
 const SEARCH_MATCH_SINGLE = Number(process.env.SB_SEARCH_MATCH_SINGLE ?? 0.25);
 
+// Words any team uses about its own work (meetings, agendas, mail, quotes, when, what to do). On their own they say
+// nothing about which project is meant: "来週の定例会議のアジェンダを作って" must not become A社 because A社 has a
+// document titled "定例会議メモ" (#54). They are taken out before guessing; if nothing is left, nothing is guessed.
+const GENERIC_WORDS = [
+  '定例会議', '定例', '会議', '打ち合わせ', '打合せ', 'ミーティング', 'アジェンダ', '議題', '議事録', '会議メモ', 'メモ',
+  '資料', '報告', '報告書', '進捗', '週報', '月報', '日報', '予定', '日程', 'スケジュール', 'タスク', 'ToDo', 'TODO',
+  'メール', '見積', '見積書', '見積もり', '提案書', '提案', '契約', '請求書', '請求', '案件', '取引先', 'お客様',
+  '社内', 'チーム', '部署', '全体', '週次', '月次', '来週', '今週', '先週', '来月', '今月', '先月', '明日', '今日', '昨日',
+  '作って', '作成', '書いて', '作る', 'まとめて', 'まとめ', '整理', '考えて', '教えて', 'お願い', 'ください', 'して', 'したい',
+];
+const GENERIC_RE = new RegExp(GENERIC_WORDS.sort((a, b) => b.length - a.length).join('|'), 'g');
+/** The part of a request that could point to one project, with the everyday words taken out (#54). */
+export function distinctivePart(request: string): string {
+  return request.replace(GENERIC_RE, ' ')
+    .replace(/[\s、。,.!?！？「」『』（）()・:：\-ー〜~]+/g, ' ')
+    .split(' ')
+    // Leftover particles and one-letter pieces (の・を・に…) carry no meaning on their own.
+    .filter(w => [...w].length >= 2 && !/^[ぁ-ん]+$/.test(w))
+    .join(' ');
+}
+
 function view(d: Decision): DecisionView {
   return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}) };
 }
@@ -105,10 +126,11 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
       return base;
     }
   }
-  if (!project && req.matchBySearch) {
-    // 4. Search across the user's projects; accept only a clear winner.
+  const distinctive = req.matchBySearch ? distinctivePart(req.query) : '';
+  if (!project && distinctive) {
+    // 4. Search across the user's projects with what is left after the everyday words; accept only a clear winner.
     const hits = (await Promise.all(adapters.map(a =>
-      a.search({ text: req.query, projectIds: allowed, limit: 5, locale: 'ja', ceiling }).catch(() => [])))).flat()
+      a.search({ text: distinctive, projectIds: allowed, limit: 5, locale: 'ja', ceiling }).catch(() => [])))).flat()
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
     const relevant = hits.filter(h => (h.score ?? 0) >= SEARCH_MATCH_RELEVANT).slice(0, 3);
     const winner = relevant.length === 1
