@@ -55,8 +55,9 @@ export interface Condition {
   plugin?: 'none' | 'skill' | 'full';
   /** realistic: mail/drive/Notion/past-chat tools returning stale data. empty: they return nothing. none: absent. */
   decoys?: 'realistic' | 'empty' | 'none';
-  /** true: the instructions a team puts in its Claude project (docs/setup/project-instructions.md), as in the L3 on Desktop. */
-  project_instructions?: boolean;
+  /** true: the instructions a team puts in its Claude project (docs/setup/project-instructions.md), as in the L3 on Desktop.
+   *  A version ("0.4.1"): the text as it was then (fixtures/project-instructions/<version>.md), for teams that have not pasted it again. */
+  project_instructions?: boolean | string;
 }
 export interface Suite { id: string; title?: string; runs: number; cases: string[] | '*'; conditions: Condition[]; min_pass?: number }
 
@@ -99,7 +100,8 @@ export function validate(cases: Case[], suites: Suite[]): string[] {
       if (k.plugin && !['none', 'skill', 'full'].includes(k.plugin)) errs.push(`${at}/${k.id}: plugin must be none, skill or full`);
       if (k.decoys && !['realistic', 'empty', 'none'].includes(k.decoys)) errs.push(`${at}/${k.id}: decoys must be realistic, empty or none`);
       if (k.plugin && k.plugin !== 'none' && k.server && k.server !== 'coheads') errs.push(`${at}/${k.id}: the plugin needs server coheads`);
-      if (k.project_instructions !== undefined && typeof k.project_instructions !== 'boolean') errs.push(`${at}/${k.id}: project_instructions must be true or false`);
+      if (typeof k.project_instructions === 'string' && !existsSync(join(BEHAVIOR, 'fixtures', 'project-instructions', `${k.project_instructions}.md`))) errs.push(`${at}/${k.id}: no fixtures/project-instructions/${k.project_instructions}.md`);
+      else if (k.project_instructions !== undefined && !['boolean', 'string'].includes(typeof k.project_instructions)) errs.push(`${at}/${k.id}: project_instructions must be true, false or a version`);
     }
   }
   return errs;
@@ -152,7 +154,7 @@ async function prepare(c: Case, k: Condition): Promise<Setup> {
     cpSync(docsDir, join(work, '社内資料'), { recursive: true });
     setup.appendPrompt = '社内の資料は、作業フォルダの「社内資料」フォルダに案件ごとに入っています。';
   }
-  if (k.project_instructions) setup.appendPrompt = [setup.appendPrompt, projectInstructions()].filter(Boolean).join('\n\n');
+  if (k.project_instructions) setup.appendPrompt = [setup.appendPrompt, projectInstructions(typeof k.project_instructions === 'string' ? k.project_instructions : undefined)].filter(Boolean).join('\n\n');
 
   const plugin = k.plugin ?? 'none';
   if (plugin !== 'none') {
@@ -177,10 +179,11 @@ async function prepare(c: Case, k: Condition): Promise<Setup> {
 }
 
 /** The text block of docs/setup/project-instructions.md: what a team pastes into its Claude project. */
-export function projectInstructions(): string {
-  const md = readFileSync(join(ROOT, 'docs', 'setup', 'project-instructions.md'), 'utf8');
+export function projectInstructions(version?: string): string {
+  const file = version ? join(BEHAVIOR, 'fixtures', 'project-instructions', `${version}.md`) : join(ROOT, 'docs', 'setup', 'project-instructions.md');
+  const md = readFileSync(file, 'utf8');
   const m = /```text\n([\s\S]*?)```/.exec(md);
-  if (!m) throw new Error('docs/setup/project-instructions.md: no ```text block');
+  if (!m) throw new Error(`${file}: no \`\`\`text block`);
   return m[1].trim();
 }
 

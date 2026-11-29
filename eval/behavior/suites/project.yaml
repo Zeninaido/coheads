@@ -2,10 +2,15 @@ id: project
 title: チーム用の Claude プロジェクトの中（L3 と同じ、プロジェクトの指示あり）
 runs: 5
 min_pass: 1
-cases: [agenda-no-project, general-question, quote-by-contact, approved-overrides-docs, conflict-ungrounded, propose-candidate, doc-candidate-newer, open-item-hold]
+cases: [agenda-no-project, general-question, quote-by-contact, approved-overrides-docs, conflict-ungrounded, propose-candidate, doc-candidate-newer, open-item-hold, conflict-quoted-mail]
 conditions:
   - id: project
     description: 拡張機能＋プロジェクトの指示（docs/setup/project-instructions.md）。おとりあり
     plugin: none
     decoys: realistic
     project_instructions: true
+  - id: project-0.4.1
+    description: 0.4.1 のときのプロジェクトの指示のまま（貼り直していないチーム）。おとりあり
+    plugin: none
+    decoys: realistic
+    project_instructions: "0.4.1"
