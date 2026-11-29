@@ -11,7 +11,7 @@ import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { approve, propose, reject } from './ledger';
-import { renderCopyText } from './renderers/copyText';
+import { renderCopyText, renderPasteText } from './renderers/copyText';
 import type { Classification } from './types';
 import { allowedProjectIds, can } from './permissions';
 import { formatValue } from './normalize';
@@ -260,24 +260,32 @@ async function changeTeam(user: string, action: string, name: string): Promise<s
 
 const SECRET_CONFIRM = '社外秘の案件です。会社が使ってよいと決めた AI にだけ貼ってください。';
 
-async function copyView(user: string, projectId?: string): Promise<string> {
-  const { projects, text, secret } = await withStore(async (db, folder) => {
+async function copyView(user: string, projectId?: string, request?: string): Promise<string> {
+  const ask = request?.trim().slice(0, 500) || undefined;
+  type Copy = { projects: { id: string; name: string; default_classification: string }[]; text?: string; secret: boolean; notFound?: boolean };
+  const { projects, text, secret, notFound } = await withStore(async (db, folder): Promise<Copy> => {
     const ids = await allowedProjectIds(db, user);
     const projects = await db.query<{ id: string; name: string; default_classification: string }>(
       'select id, name, default_classification from projects where id = any($1::text[]) order by name', [ids]);
-    const p = projects.find(x => x.id === projectId);
-    if (!p) return { projects, text: undefined, secret: false };
-    const pack = await buildContextPack(db, [folder], { userId: user, query: p.name, projectHint: p.id, destination: COPY_DESTINATION, matchBySearch: false });
+    const chosen = projects.find(x => x.id === projectId);
+    if (!chosen && !ask) return { projects, text: undefined, secret: false };
+    // With a request, the pack follows it (経緯 → history, the documents it is about); the project comes from the
+    // choice, or else from the request itself (name, alias, contact person).
+    const pack = await buildContextPack(db, [folder], { userId: user, query: ask ?? chosen!.name, projectHint: chosen?.id, destination: COPY_DESTINATION, matchBySearch: false });
+    const p = projects.find(x => x.id === pack.project?.id);
+    if (!p) return { projects, text: undefined, secret: false, notFound: true };
     await logAccess(db, {
-      userId: user, destination: COPY_DESTINATION.id, tool: 'copy_text', request: { project: p.id }, projectId: pack.project?.id,
+      userId: user, destination: COPY_DESTINATION.id, tool: 'copy_text', request: { project: p.id, ...(ask ? { query: ask } : {}) }, projectId: pack.project?.id,
       returned: { current: pack.current.map(d => d.id), previous: pack.previous.map(d => d.id), documents: pack.documents.map(d => d.source.uri), open: pack.open.map(o => o.topicKey) },
     });
-    return { projects, text: renderCopyText(pack), secret: ['confidential', 'restricted'].includes(p.default_classification) };
+    return { projects, text: renderPasteText(pack, ask), secret: ['confidential', 'restricted'].includes(p.default_classification) };
   });
   const options = projects.map(p => `<option value="${esc(p.id)}"${p.id === projectId ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
   return `<h1>ほかの AI に貼る文面</h1>
-<p>ChatGPT や社内の AI など、Claude 以外の AI でも、チームで承認された決定をもとに書いてもらえます。案件を選んで文面をコピーし、その AI のチャットで、依頼の前に貼ってください。</p>
-<form method="get" action="/copy"><select name="project">${projects.length ? '<option value="">案件を選ぶ</option>' : ''}${options}</select> <button>文面を作る</button></form>
+<p>ChatGPT や社内の AI など、Claude 以外の AI でも、チームで承認された決定・経緯・資料をもとに答えてもらえます。頼みたいことを書いて文面を作り、コピーして、その AI のチャットにそのまま貼って送ってください。</p>
+<form method="get" action="/copy"><p><label>頼みたいこと<br><input name="q" size="60" value="${esc(ask ?? '')}" placeholder="例：A社に送る見積のメールを書いて／A社とはこれまでどういう経緯？"></label></p>
+<p><label>案件 <select name="project">${projects.length ? '<option value="">（頼みたいことから探す）</option>' : ''}${options}</select></label> <button>文面を作る</button></p></form>
+${notFound ? '<p class="note">頼みたいことから案件が分かりませんでした。案件を選んでください。</p>' : ''}
 ${text ? `<h2>貼り付け用の文面</h2>
 <textarea id="copytext" readonly>${esc(text)}</textarea>
 <p><button type="button" onclick="${secret ? `if(!confirm('${SECRET_CONFIRM}'))return;` : ''}var t=document.getElementById('copytext');t.select();(navigator.clipboard?navigator.clipboard.writeText(t.value):Promise.reject()).then(function(){document.getElementById('copied').textContent='コピーしました。'},function(){document.execCommand('copy');document.getElementById('copied').textContent='コピーしました。'})">コピーする</button> <span id="copied" class="note"></span></p>
@@ -470,7 +478,7 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
       }
       switch (url.pathname) {
         case '/team': return html(res, shell(user, '/team', await teamView(user)));
-        case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') ?? undefined)));
+        case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined)));
         case '/log': return html(res, shell(user, '/log', await logView()));
         case '/update': return html(res, shell(user, '/update', await updateView()));
         case '/data': return html(res, shell(user, '/data', dataView()));
