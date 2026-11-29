@@ -238,6 +238,14 @@ interface CandidateDraft {
 }
 ```
 
+チームのメモ（SC-31）：
+
+```ts
+// save_note({ project, title, body, date?, confirmed? })
+//   confirmed がない：保存せず、保存される文面を返す。confirmed: true：<資料フォルダ>/<案件>/<日付>-メモ-<題>.md に書く（上書きしない）。
+//   ファイルの頭：title、date、「残した人：<名前>（AI との会話から、<時刻> に残した）」、決定ではないことの一文。
+```
+
 決定の理由（SC-30）：
 
 ```ts
