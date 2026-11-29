@@ -95,6 +95,7 @@ export function renderCopyText(p: ContextPack): string {
   }
   if (p.truncated) lines.push('', '（関連資料は上位のみ。ほかにも該当する資料があります）');
   lines.push('', `■ 参照元`, `- ${p.citation}`);
+  if (p.memoryLine) lines.push('', '■ 使った記録のまとめ（1行）', `- ${p.memoryLine}`);
   return lines.join('\n');
 }
 

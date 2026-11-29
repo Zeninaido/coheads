@@ -177,6 +177,7 @@ interface ContextPack {
   docCandidates?: DocCandidate[]; // 現行と違う金額を「決定」と承認者つきで書いた新しい資料（SC-27）。承認されるまで現行にならない
   history?: { entries: HistoryEntry[]; omitted: number }; // 経緯を聞かれたときだけ（SC-29）。古い順
   citation: string;          // 出典の表示。データとして渡し、AIへの指示文にはしない（試し実装で変更）
+  memoryLine?: string;       // 答えの最後に添える「チームの記録から：…」の1行（SC-32）。何も見つからなければなし
   ceiling: Classification;   // この出力先に渡した上限
   truncated: boolean;        // 分量の上限で省いたものがあるか
 }
