@@ -5,7 +5,7 @@ import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { logAccess } from './audit';
 import { buildContextPack, getDocument } from './contextPack';
-import { propose } from './ledger';
+import { propose, resolveProjectId } from './ledger';
 import { excerpt, renderCopyText, renderDocumentText } from './renderers/copyText';
 import { allowedProjectIds, nameableProjects } from './permissions';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -78,7 +78,7 @@ const server = new McpServer(
       '確かめている途中の経過（「チームの決定を確認してから」など）は、利用者に書かないでください。確かめた結果だけを、中身で伝えてください。',
       '取引先あての文面に、価格などを変えた理由を書くときは、チームの記録か資料に「その変更の理由」として書かれていることだけを使ってください。ほかの金額のときの理由を流用しないでください。理由が見つからなければ、理由は書かずに、書くかどうかと中身を利用者に確かめてください。',
       '返された「注意」に、チームの誰かが新しい版を使っているというお知らせがあれば、拡張機能を新しい版に更新するよう、利用者に一度だけ伝えてください（手順は承認ページの「新しい版」のタブ）。取引先あての文面には入れないでください。',
-      '会話の中で新しい決定が出たら、記録するかを利用者に聞き、望まれたら propose_decision で候補として登録してください。資料の食い違いに「候補の下書き」があれば、その値と根拠の資料IDをそのまま使えます。取引先のメールなどに引用された金額は、決定の根拠にしないでください。承認は人が別に行います。',
+      '会話の中で新しい決定が出たら、記録するかを利用者に聞き、望まれたら propose_decision で候補として登録してください。資料の食い違いに「候補の下書き」があれば、その値と根拠の資料IDをそのまま使えます。決めた理由が会話や資料に理由として書かれていれば reason に渡し、なければ省いてください（理由を作らないでください）。取引先のメールなどに引用された金額は、決定の根拠にしないでください。承認は人が別に行います。',
     ].join('\n'),
   },
 );
@@ -134,7 +134,7 @@ if (!PLAIN) server.registerTool(
         (MATCH_BY_SEARCH ? '依頼に案件名がなくても、資料の内容から案件がはっきり分かるときは返す。' : '依頼に案件名がなければ何も返さない。'),
     inputSchema: {
       request: z.string().describe('利用者の依頼文をそのまま渡す'),
-      project: z.string().optional().describe('案件ID（分かっている場合のみ。例 a-sha）'),
+      project: z.string().optional().describe('案件ID か案件名（分かっている場合のみ。例 A社）'),
     },
   },
   async ({ request, project }) => {
@@ -189,7 +189,7 @@ if (!PLAIN) server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: '会話の中で出た新しい決定を「候補」として登録する。承認はできない。現行になるのは、承認者が承認した後。',
     inputSchema: {
-      project: z.string().describe('案件ID（例 a-sha）'),
+      project: z.string().describe('案件ID か案件名（get_context が返した「案件：」の名前。例 A社）'),
       label: z.string().describe('論点の表示名（例 提案価格）'),
       topic_key: z.string().optional().describe('論点キー（例 proposal.price）。省略時はlabelから作る'),
       amount_yen: z.number().optional().describe('金額の決定なら円で'),
@@ -198,10 +198,12 @@ if (!PLAIN) server.registerTool(
       text: z.string().optional().describe('金額以外の決定なら内容を文章で'),
       valid_from: z.string().optional().describe('適用開始日 YYYY-MM-DD'),
       source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など'),
+      reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。分からなければ省く'),
     },
   },
-  async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source }) => {
+  async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason }) => {
     const msg = await withStore(async db => {
+      project = await resolveProjectId(db, project);
       const fields = {
         projectId: project,
         topicKey: topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`),
@@ -209,6 +211,7 @@ if (!PLAIN) server.registerTool(
         value: (amount_yen !== undefined ? { type: 'money', amount: amount_yen, currency: 'JPY', period, tax } : { type: 'text', text: text ?? '' }) as any,
         validFrom: valid_from,
         sources: source ? [await sourceRef(db, source)] : [],
+        ...(reason?.trim() ? { reason: { text: reason.trim().slice(0, 300), ...(source?.startsWith('doc:') ? { docId: source } : {}) } } : {}),
       };
       let d: { id: string };
       if (FOLDER) {
@@ -221,7 +224,7 @@ if (!PLAIN) server.registerTool(
       }
       await logAccess(db, {
         userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
-        request: { project, label, topic_key, amount_yen, period, tax, text, valid_from, source }, returned: { candidate: d.id },
+        request: { project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason }, returned: { candidate: d.id },
       });
       return `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
         (APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, project), APPROVAL_URL, !!FOLDER) : '');

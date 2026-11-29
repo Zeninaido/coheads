@@ -40,7 +40,8 @@ function decisionText(d: Decision): string {
   const who = d.approvedBy?.id ? `${d.approvedBy.id}が承認` : '承認';
   const from = d.validFrom ? `、${d.validFrom}から有効` : '';
   const ended = d.status === 'retired' && d.validTo ? `（${d.validTo}に、後の決定で置き換え）` : '';
-  return `チームの決定（${d.label}）：${formatValue(d.value)}（${who}${from}）${ended}`;
+  const why = d.reason ? `。理由：${d.reason.text}` : '';
+  return `チームの決定（${d.label}）：${formatValue(d.value)}（${who}${from}）${ended}${why}`;
 }
 
 export interface HistoryOptions {

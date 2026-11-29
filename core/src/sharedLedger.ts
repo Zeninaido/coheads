@@ -16,11 +16,13 @@ import { join } from 'node:path';
 import type { Db } from './db';
 import { approve, propose, reject } from './ledger';
 import { grant } from './permissions';
-import type { Classification, DecisionValue, ISODate, SourceRef } from './types';
+import type { Classification, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
 
 export type LedgerEvent =
   | { v: 1; type: 'proposed'; at: string; by: string; decisionId: string; projectId: string; topicKey: string; label: string;
-      value: DecisionValue; validFrom?: ISODate; sources: SourceRef[]; classification?: Classification }
+      value: DecisionValue; validFrom?: ISODate; sources: SourceRef[]; classification?: Classification;
+      /** Optional (SC-30); older versions skip a field they do not know. */
+      reason?: DecisionReason }
   | { v: 1; type: 'approved'; at: string; by: string; decisionId: string }
   | { v: 1; type: 'rejected'; at: string; by: string; decisionId: string; note?: string }
   | { v: 1; type: 'approver_added' | 'approver_removed'; at: string; by: string; name: string }
@@ -112,7 +114,8 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
   if (ev.type === 'proposed') {
     if (!projectIds.includes(ev.projectId)) return `unknown project ${ev.projectId}`;
     await propose(db, { id: ev.decisionId, at, trusted: true, projectId: ev.projectId, topicKey: ev.topicKey, label: ev.label,
-      value: ev.value, validFrom: ev.validFrom, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by } });
+      value: ev.value, validFrom: ev.validFrom, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by },
+      reason: typeof ev.reason?.text === 'string' && ev.reason.text.trim() ? { text: ev.reason.text.trim().slice(0, 300), docId: ev.reason.docId, title: ev.reason.title } : undefined });
   } else if (ev.type === 'approved') {
     await approve(db, ev.decisionId, ev.by, at);
   } else if (ev.type === 'rejected') {

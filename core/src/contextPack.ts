@@ -34,7 +34,7 @@ const SEARCH_MATCH_RELEVANT = Number(process.env.SB_SEARCH_MATCH_RELEVANT ?? 0.0
 const SEARCH_MATCH_SINGLE = Number(process.env.SB_SEARCH_MATCH_SINGLE ?? 0.25);
 
 function view(d: Decision): DecisionView {
-  return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources };
+  return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}) };
 }
 
 function fmtValue(d: Decision): string {
@@ -82,7 +82,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const nq = normalize(req.query, aliases);
   const projects = await db.query<{ id: string; name: string; workspace_id: string; default_classification: string }>(
     'select id, name, workspace_id, default_classification from projects where id = any($1::text[])', [allowed]);
-  let project = projects.find(p => p.id === req.projectHint);
+  let project = projects.find(p => p.id === req.projectHint) ?? projects.find(p => !!req.projectHint && p.name === req.projectHint);
   let matchedBy: 'alias' | 'hint' | 'contact' | 'search' = 'hint';
   if (!project) {
     project = projects.find(p => nq.includes(normalize(p.name, aliases)));

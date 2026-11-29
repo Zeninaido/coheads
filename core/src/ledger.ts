@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { can } from './permissions';
-import type { Classification, Decision, DecisionValue, ISODate, SourceRef, SubjectRef } from './types';
+import type { Classification, Decision, DecisionReason, DecisionValue, ISODate, SourceRef, SubjectRef } from './types';
 
 export interface ProposeInput {
   projectId: string;
@@ -10,6 +10,7 @@ export interface ProposeInput {
   value: DecisionValue;
   validFrom?: ISODate;
   sources: SourceRef[];
+  reason?: DecisionReason;
   by: SubjectRef;
   classification?: Classification;
   /** Replaying a shared-folder event: keep its id and time. */
@@ -25,7 +26,7 @@ const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
 /** Dates come back as text (`::text`) so no engine or time zone can shift them. */
 const DECISION_COLS = `id, workspace_id, project_id, topic_key, label, value, status, retired_reason,
   valid_from::text as valid_from, valid_to::text as valid_to, recorded_at, recorded_by,
-  approved_by, approved_at, sources, classification, supersedes`;
+  approved_by, approved_at, sources, classification, supersedes, reason`;
 
 function rowToDecision(r: any): Decision {
   return {
@@ -46,7 +47,19 @@ function rowToDecision(r: any): Decision {
     sources: parse(r.sources),
     classification: r.classification,
     supersedes: r.supersedes ?? undefined,
+    reason: r.reason ? parse(r.reason) : undefined,
   };
+}
+
+/**
+ * The project id for what the AI passed: the id itself, or the project's name or an alias ("A社", "エー社").
+ * In a documents folder the id is the folder name, so an id copied from an example ("a-sha") would not match.
+ */
+export async function resolveProjectId(db: Db, given: string): Promise<string> {
+  const g = given.trim();
+  const [p] = await db.query<{ id: string }>(
+    'select id from projects where id = $1 or name = $1 or $1 = any(aliases) order by (id = $1) desc limit 1', [g]);
+  return p?.id ?? g;
 }
 
 /** Record a candidate. Members may propose; nothing becomes current without an approver. */
@@ -60,10 +73,10 @@ export async function propose(db: Db, input: ProposeInput): Promise<Decision> {
   const at = (input.at ?? new Date()).toISOString();
   return db.tx(async tx => {
     await tx.query(
-      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at)
-       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11)`,
+      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason)
+       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb)`,
       [id, p.workspace_id, input.projectId, input.topicKey, input.label, json(input.value), input.validFrom ?? null,
-       json(input.by), json(input.sources), input.classification ?? p.default_classification, at],
+       json(input.by), json(input.sources), input.classification ?? p.default_classification, at, input.reason?.text ? json(input.reason) : null],
     );
     await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1, $2, $3::jsonb, 'proposed')`, [id, at, json(input.by)]);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [id]);

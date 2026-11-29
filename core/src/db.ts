@@ -115,6 +115,8 @@ export async function migrate(db: Db) {
       classification text not null,
       supersedes text references decisions(id)
     );
+    -- Why the decision was made, and where that is written (SC-30). Added after the first stores were made.
+    alter table decisions add column if not exists reason jsonb;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,
@@ -147,6 +149,7 @@ export async function migrate(db: Db) {
 }
 
 export async function reset(db: Db) {
-  await db.exec('drop table if exists document_files, access_log, project_contacts, decision_events, open_items, decisions, documents, relation_tuples, projects, workspaces cascade');
+  // Including what the shared-folder replay remembers, so a reset store reads the folder again from the start.
+  await db.exec('drop table if exists shared_events_applied, shared_approver_changes, shared_versions, document_files, access_log, project_contacts, decision_events, open_items, decisions, documents, relation_tuples, projects, workspaces cascade');
   await migrate(db);
 }
