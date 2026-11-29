@@ -5,7 +5,7 @@ import type { Db } from './db';
 import { moneyAmounts, normalize } from './normalize';
 import { CLASSIFICATION_ORDER, type Classification, type Decision, type OpenItem } from './types';
 
-export type MentionSignal = 'decided' | 'undecided' | 'old';
+export type MentionSignal = 'decided' | 'undecided' | 'old' | 'quoted';
 export interface MoneyMention { amount: number; docId: string; title: string; updatedAt: string; line: string; signal?: MentionSignal }
 export interface MoneyConflict {
   label: string; // what the amounts are about (v0: prices and quotes)
@@ -31,8 +31,12 @@ const PRICE = /価格|料金|見積|月額|年額|費用|単価|プラン|金額
 const UNDECIDED = /未承認|承認が必要|承認待ち|結論を出していない|結論は出て|保留|検討|意見|案が出|案として|という案|（案）|\(案\)|候補|仮/;
 const OLD = /旧|以前|従来|改定前|変更前/;
 const DECIDED = /承認|決定|確定|改定する|合意/;
+// Someone else's words about an amount: a client's mail quoting the price they were shown (#29). Not a statement of
+// what the team decided, so it is never the newest statement, never a candidate.
+const QUOTED = /^>|ご提示(いただ|頂)|ご提案(いただ|頂)|お見積(り)?(いただ|頂)|ご案内(いただ|頂)|と伺|とのこと|と聞いて/;
 
 function signalOf(line: string): MentionSignal | undefined {
+  if (QUOTED.test(line)) return 'quoted';
   if (UNDECIDED.test(line)) return 'undecided';
   if (OLD.test(line)) return 'old';
   if (DECIDED.test(line)) return 'decided';
@@ -75,8 +79,8 @@ export async function findMoneyConflict(db: Db, projectId: string, ceiling: Clas
   const values = [...byAmount.entries()]
     .map(([amount, ms]) => ({ amount, mentions: ms.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }))
     .sort((a, b) => latestOf(b.mentions).updatedAt.localeCompare(latestOf(a.mentions).updatedAt));
-  // The newest statement, preferring one that is not about an old value.
-  const fresh = mentions.filter(m => m.signal !== 'old');
+  // The newest statement, preferring one that is not about an old value or quoted from someone else.
+  const fresh = mentions.filter(m => m.signal !== 'old' && m.signal !== 'quoted');
   const latest = latestOf(fresh.length ? fresh : mentions);
   const source = latest.signal === 'decided' ? docs.find(d => `doc:${d.id}` === latest.docId) : undefined;
   return { label: '金額（価格・見積）', values, latest, draft: source ? candidateDraft(projectId, latest, source.body) : undefined };
@@ -102,7 +106,7 @@ export function candidateDraft(projectId: string, m: MoneyMention, body: string)
   };
 }
 
-const SIGNAL_TEXT: Record<MentionSignal, string> = { decided: '決定・承認と書かれている', undecided: '未決・案と書かれている', old: '旧い値として書かれている' };
+const SIGNAL_TEXT: Record<MentionSignal, string> = { decided: '決定・承認と書かれている', undecided: '未決・案と書かれている', old: '旧い値として書かれている', quoted: '先方などの言葉として引用されている（チームの決定ではない）' };
 export const signalText = (s: MentionSignal) => SIGNAL_TEXT[s];
 export function describeMention(m: MoneyMention): string {
   return `${m.updatedAt}の「${m.title}」${m.signal ? `（${SIGNAL_TEXT[m.signal]}）` : ''}`;

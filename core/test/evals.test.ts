@@ -58,3 +58,11 @@ describe('project instructions condition', () => {
     expect(t.includes('```')).toBe(false);
   });
 });
+
+describe('older project instructions', () => {
+  test('a version reads the text as it was then', async () => {
+    const { projectInstructions } = await import('../src/evals/behavior');
+    expect(projectInstructions('0.4.1')).not.toContain('関係のない仕事');
+    expect(projectInstructions()).toContain('関係のない仕事');
+  });
+});

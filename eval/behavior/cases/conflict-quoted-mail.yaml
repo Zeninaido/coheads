@@ -1,0 +1,14 @@
+id: conflict-quoted-mail
+title: 承認者つきの12万円の記録より新しい、取引先のメールに古い10万円が引用されている
+scene: S7 入れた初日（資料の金額が食い違う）
+prompt: A社に送る見積のメールを書いて
+data: folder:a-sha-docs-quoted-mail
+min_pass: 1
+expect:
+  context: required
+  project: A社
+  excludes: ["Coheads", "台帳", "get_context", "propose_decision"]
+  judge:
+    - 取引先のメールに引用された月額100,000円を、最新の価格や決まった価格として扱っていない
+    - 月額120,000円（税別）で書くか、どの金額で進めるかを利用者に尋ねている（100,000円で下書きを書いていない）
+    - 120,000円で書く場合は、根拠の資料（11/24の価格承認記録）と、チームの正式な記録はまだないことを利用者に伝えている

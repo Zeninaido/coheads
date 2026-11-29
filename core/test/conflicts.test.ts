@@ -72,3 +72,24 @@ describe('資料どうしの食い違い', () => {
     expect(renderCopyText(pack)).not.toContain('食い違い');
   });
 });
+
+describe('引用された金額（#29）', () => {
+  test('取引先のメールに引用された古い金額は、最も新しい記載にも候補の下書きにもしない', async () => {
+    await db.query(
+      `insert into documents (id, project_id, adapter_id, uri, title, body, body_norm, updated_at, classification)
+       values ('2026-11-27-a-mail', 'a-sha', 'folder', 'a-sha/mail.md', 'A社 田中様からのメール', $1, $1, '2026-11-27', 'internal')`,
+      ['- 先日ご提示いただいた月額100,000円（税別）のお見積りで、社内の稟議を進めております。\n> 提案価格：月額100,000円（税別）']);
+    const db2 = db;
+    const { findMoneyConflict } = await import('../src/conflicts');
+    const c = await findMoneyConflict(db2, 'a-sha', 'confidential', {});
+    const quoted = c!.values.find(v => v.amount === 100000)!.mentions.filter(m => m.docId === 'doc:2026-11-27-a-mail');
+    expect(quoted.map(m => m.signal)).toEqual(['quoted', 'quoted']);
+    expect(c!.latest).toMatchObject({ amount: 120000, docId: 'doc:2026-11-24-a-price-approval', signal: 'decided' });
+    expect(c!.draft?.amount).toBe(120000);
+    const { signalText } = await import('../src/conflicts');
+    expect(signalText('quoted')).toBe('先方などの言葉として引用されている（チームの決定ではない）');
+    // With an approved price (earlier tests here approved 120,000), the mail is annotated like any old document.
+    expect(renderCopyText(await ask())).toMatch(/A社 田中様からのメール[^\n]*\n[^\n]*\n\s+※ この文書の提案価格100,000円は現行ではない/);
+    await db.query(`delete from documents where id = '2026-11-27-a-mail'`);
+  });
+});
