@@ -4,7 +4,7 @@
 
 > **Work in progress.** We plan the official release at milestone M3; until then the design will change. **Please do not use it for real work yet.** To try it, use the demo data or documents made for testing.
 
-Coheads gives AI your team's *currently valid decisions*.
+Coheads turns your decisions and their history into one shared head that any AI can use. You can share it with your team too.
 
 Ask an AI to write a quote email and it may use a price from an old proposal or email. Coheads keeps the decisions your team has approved, with the approval date and the period they apply to, and gives them to the AI before it writes anything for a client. Old values in your documents are marked "not current". Even before a team has recorded any decision, it points out when documents disagree on an amount.
 
