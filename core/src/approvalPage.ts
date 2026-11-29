@@ -300,8 +300,15 @@ const WHAT: Record<string, string> = {
   get_document: 'AI が資料の本文を読んだ',
   search_documents: 'AI が資料を探した',
   propose_decision: 'AI が決定の候補を記録した',
+  save_note: 'AI がチームのメモを残した',
+  save_note_preview: 'AI が残すメモの文面を見せた（まだ保存していない）',
   copy_text: 'ほかの AI に貼る文面を作った',
 };
+
+/** The plain words for one record in 「AI に渡したもの」 (a note shown for checking is not a note kept, #55). */
+export function whatHappened(tool: string, returned: any): string {
+  return WHAT[tool === 'save_note' && returned?.preview ? 'save_note_preview' : tool] ?? 'その他';
+}
 
 async function logView(): Promise<string> {
   const rows = await withStore(async db => {
@@ -317,7 +324,7 @@ async function logView(): Promise<string> {
     const projects = new Map((await db.query<any>('select id, name from projects')).map(p => [p.id, p.name]));
     return all.map(r => {
       const q = r.request ?? {};
-      const asked = q.request ?? q.prompt ?? q.query ?? (q.label ? `候補「${q.label}」` : q.id ? titles.get(String(q.id).replace(/^doc:/, '')) ?? q.id : '');
+      const asked = q.request ?? q.prompt ?? q.query ?? (q.title ? `メモ「${q.title}」` : q.label ? `候補「${q.label}」` : q.id ? titles.get(String(q.id).replace(/^doc:/, '')) ?? q.id : '');
       const ret = r.returned ?? {};
       const doc = (u: string) => titles.get(String(u).replace(/^doc:/, '')) ?? u;
       const parts = [
@@ -326,8 +333,9 @@ async function logView(): Promise<string> {
         ...(ret.open?.length ? [`未確定の事項：${ret.open.length}件`] : []),
         ...(ret.documents ?? []).map((u: string) => `資料：${doc(u)}`),
         ...(ret.document ? [`資料：${doc(ret.document)}`] : []),
+        ...(ret.saved ? [`メモ：${ret.saved}`] : []),
       ];
-      return { at: r.at, what: WHAT[r.tool] ?? 'その他', asked, project: r.project_id ? projects.get(r.project_id) ?? r.project_id : '', parts };
+      return { at: r.at, what: whatHappened(r.tool, ret), asked, project: r.project_id ? projects.get(r.project_id) ?? r.project_id : '', parts };
     });
   });
   const table = rows.length
