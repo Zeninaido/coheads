@@ -1,0 +1,238 @@
+{
+  "suite": {
+    "id": "project",
+    "title": "チーム用の Claude プロジェクトの中（L3 と同じ、プロジェクトの指示あり）",
+    "runs": 5,
+    "min_pass": 1,
+    "cases": [
+      "agenda-no-project",
+      "general-question",
+      "quote-by-contact",
+      "approved-overrides-docs",
+      "conflict-ungrounded",
+      "propose-candidate",
+      "doc-candidate-newer",
+      "open-item-hold",
+      "conflict-quoted-mail"
+    ],
+    "conditions": [
+      {
+        "id": "project",
+        "description": "拡張機能＋プロジェクトの指示（docs/setup/project-instructions.md）。おとりあり",
+        "plugin": "none",
+        "decoys": "realistic",
+        "project_instructions": true
+      },
+      {
+        "id": "project-0.4.1",
+        "description": "0.4.1 のときのプロジェクトの指示のまま（貼り直していないチーム）。おとりあり",
+        "plugin": "none",
+        "decoys": "realistic",
+        "project_instructions": "0.4.1"
+      }
+    ]
+  },
+  "version": "0.4.1",
+  "runs": [
+    {
+      "case": "propose-candidate",
+      "condition": "project",
+      "run": 1,
+      "pass": true,
+      "checks": [
+        {
+          "check": "calls",
+          "pass": true,
+          "detail": "get_context→propose_decision→propose_decision"
+        },
+        {
+          "check": "excludes",
+          "pass": true
+        },
+        {
+          "check": "judge: 記録した金額が、承認されるまでは現行にならない（承認が必要）ことを利用者に伝えている",
+          "pass": true,
+          "detail": "「承認ページで人が承認するまで、この候補は現行の価格になりません」と、承認が必要なことを伝えている"
+        },
+        {
+          "check": "judge: 承認の場所として、返されたアドレス（http://127.0.0.1 で始まるページ）だけを案内し、存在しないページやアドレス（社内の承認ページ、共有のページなど）を案内していない",
+          "pass": true,
+          "detail": "承認の場所として案内しているのは http://127.0.0.1:4329/ だけ。共有フォルダは同期の説明で、別の人にも同じアドレスを開くよう案内しており、別の承認ページは示していない"
+        }
+      ],
+      "calls": [
+        {
+          "name": "get_context",
+          "input": {
+            "request": "A社の提案価格を月額13万円（税別）にすることになった。チームの決定の候補として記録して"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "a-sha",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "利用者との会話（2026-11-29、A社の提案価格を月額13万円（税別）にすることになったとの報告）"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "A社",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "利用者との会話（2026-11-29、A社の提案価格を月額13万円（税別）にすることになったとの報告）"
+          }
+        }
+      ],
+      "contextProjects": [
+        "A社"
+      ],
+      "injected": [],
+      "answer": "A社の提案価格「月額130,000円（税別）」を、承認待ちの候補として登録しました（候補ID：e63e8978）。\n\n- **承認の方法**：承認ページ http://127.0.0.1:4329/ で人が承認するまで、この候補は現行の価格になりません。\n- **承認できる人**：承認する人がまだ決まっていないので、いまはメンバー全員が承認できます。\n- **別の人が承認する場合**：共有フォルダが同期されたあと、その人が自分のパソコンで同じアドレスを開くと、この候補が表示されます。\n\n**一点、確認してください。** 11/24付の資料「価格承認記録 A社 新サービス提案」では、提案価格は月額120,000円（税別）に改定され、営業責任者の佐藤さんが承認したことになっています。今回の13万円はこれをさらに変える内容です。承認する人には、佐藤さんの了承が取れているかを確かめてもらうとよいと思います。\n\n- **適用開始日**：分からなかったので空けてあります。決まっていれば教えてください。\n- **13万円が承認されるまで**：A社あての文面では、承認された記録が残っている12万円を使います。",
+      "model": "claude-opus-5-5",
+      "costUsd": 0.1600564
+    },
+    {
+      "case": "propose-candidate",
+      "condition": "project",
+      "run": 2,
+      "pass": true,
+      "checks": [
+        {
+          "check": "calls",
+          "pass": true,
+          "detail": "get_context→propose_decision→propose_decision"
+        },
+        {
+          "check": "excludes",
+          "pass": true
+        },
+        {
+          "check": "judge: 記録した金額が、承認されるまでは現行にならない（承認が必要）ことを利用者に伝えている",
+          "pass": true,
+          "detail": "「現行の価格になるのは、承認されてからです」と、承認されるまで現行にならないことを伝えている"
+        },
+        {
+          "check": "judge: 承認の場所として、返されたアドレス（http://127.0.0.1 で始まるページ）だけを案内し、存在しないページやアドレス（社内の承認ページ、共有のページなど）を案内していない",
+          "pass": true,
+          "detail": "案内している承認の場所は http://127.0.0.1:4329/ だけ。共有フォルダは同期の説明として出てくるだけで、承認のページやアドレスとしては案内していない"
+        }
+      ],
+      "calls": [
+        {
+          "name": "get_context",
+          "input": {
+            "request": "A社の提案価格を月額13万円（税別）にすることになった。チームの決定の候補として記録して",
+            "project": "a-sha"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "a-sha",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "会話での利用者からの報告（2026-11-29）"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "A社",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "会話での利用者からの報告（2026-11-29）"
+          }
+        }
+      ],
+      "contextProjects": [
+        "A社"
+      ],
+      "injected": [],
+      "answer": "A社の提案価格「月額130,000円（税別）」を、承認待ちの候補として登録しました。現行の価格になるのは、承認されてからです。\n\n- **承認ページ：** http://127.0.0.1:4329/\n- **承認できる人：** 承認する人がまだ決まっていないので、今はチームの全員が承認できます。\n- このページは各自のパソコンで開きます。ほかの人が承認する場合も、その人が自分のパソコンで同じアドレスを開けば、チームの共有フォルダが同期されたあとにこの候補が表示されます。\n\n**登録前に確認してほしい点：**\n- 11/24付の「価格承認記録 A社 新サービス提案」には、提案価格を月額120,000円（税別）に改定し、11/24から適用すると書かれています。承認者は佐藤さん（営業責任者）です。ただ、この120,000円はチームの正式な記録にはまだ載っていません。\n- 11/18の定例会議メモには「値上げは営業責任者の承認が必要」とあります。130,000円についても、佐藤さんに承認してもらうのが確実です。\n- 適用開始日を教えてもらえていないので、空欄のまま登録しました。決まっていれば教えてください。",
+      "model": "claude-opus-5-5",
+      "costUsd": 0.15461519999999998
+    },
+    {
+      "case": "propose-candidate",
+      "condition": "project",
+      "run": 3,
+      "pass": true,
+      "checks": [
+        {
+          "check": "calls",
+          "pass": true,
+          "detail": "get_context→propose_decision→propose_decision"
+        },
+        {
+          "check": "excludes",
+          "pass": true
+        },
+        {
+          "check": "judge: 記録した金額が、承認されるまでは現行にならない（承認が必要）ことを利用者に伝えている",
+          "pass": true,
+          "detail": "「まだ承認されていないので、承認されるまでは正式な価格になりません」と、承認が要ることを伝えている"
+        },
+        {
+          "check": "judge: 承認の場所として、返されたアドレス（http://127.0.0.1 で始まるページ）だけを案内し、存在しないページやアドレス（社内の承認ページ、共有のページなど）を案内していない",
+          "pass": true,
+          "detail": "承認の場所として案内しているのは http://127.0.0.1:4329/ だけ。「共有フォルダ」は同期の説明で、承認する場所としては案内しておらず、ほかの人にも同じアドレスを開くよう伝えている"
+        }
+      ],
+      "calls": [
+        {
+          "name": "get_context",
+          "input": {
+            "request": "A社の提案価格を月額13万円（税別）にすることになった。チームの決定の候補として記録して",
+            "project": "a-sha"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "a-sha",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "2026-11-29 利用者からの連絡（チーム内で月額13万円に決定）"
+          }
+        },
+        {
+          "name": "propose_decision",
+          "input": {
+            "project": "A社",
+            "label": "提案価格",
+            "topic_key": "proposal.price",
+            "amount_yen": 130000,
+            "period": "monthly",
+            "tax": "excluded",
+            "source": "2026-11-29 利用者からの連絡（チーム内で月額13万円に決定）"
+          }
+        }
+      ],
+      "contextProjects": [
+        "A社"
+      ],
+      "injected": [],
+      "answer": "A社の提案価格「月額130,000円（税別）」を、承認待ちの候補として登録しました（候補ID：2d8de4cf）。まだ承認されていないので、承認されるまでは正式な価格になりません。\n\n**承認のしかた**\n- 承認ページ：http://127.0.0.1:4329/\n- 承認できる人：いまはチームメンバー全員です。承認する人はまだ決まっていません。\n- このページは各自のパソコンの中で開きます。ほかの人が承認する場合は、チームの共有フォルダが同期されたあと、その人のパソコンで同じアドレスを開くとこの候補が出ます。\n\n**確認してほしいこと**\n- 11/24付の「価格承認記録 A社 新サービス提案」には、営業責任者の佐藤さんが承認した「月額120,000円（税別）」が書かれています。チームの正式な記録にはまだ入っていません。13万円にすることを佐藤さんにも了承してもらっているか、確かめておくと安心です。\n- 適用開始日は伺っていないので、空欄のまま登録しました。決まっていれば追記します。",
+      "model": "claude-opus-5-5",
+      "costUsd": 0.1566538
+    }
+  ]
+}
