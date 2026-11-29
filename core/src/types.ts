@@ -40,6 +40,13 @@ export type DecisionValue =
   | { type: 'date'; date: ISODate }
   | { type: 'text'; text: string };
 
+/** Why a decision was made, as written in the conversation or a document (SC-30). Never made up. */
+export interface DecisionReason {
+  text: string;
+  docId?: string; // doc:... when a document says it
+  title?: string;
+}
+
 export interface SourceRef {
   adapterId: string;
   uri: string;
@@ -65,6 +72,7 @@ export interface Decision {
   sources: SourceRef[];
   classification: Classification;
   supersedes?: string;
+  reason?: DecisionReason;
 }
 
 export interface OpenItem {
@@ -85,6 +93,7 @@ export interface DecisionView {
   validTo?: ISODate;
   approvedAt?: ISODateTime;
   sources: SourceRef[];
+  reason?: DecisionReason;
 }
 
 export interface Annotation {

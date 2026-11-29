@@ -33,7 +33,7 @@ export function renderCopyText(p: ContextPack): string {
     for (const d of p.current) {
       // The approval day and the start day differ (approved 11/26, valid from 11/24); say both so the AI does not mix them.
       const approved = d.approvedAt ? new Date(d.approvedAt).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' }) : '';
-      lines.push(`- ${d.label}：${v(d)}／${d.validFrom}から有効${approved ? `（チームで${approved}に承認）` : ''}`);
+      lines.push(`- ${d.label}：${v(d)}／${d.validFrom}から有効${approved ? `（チームで${approved}に承認）` : ''}${d.reason ? `／理由：${d.reason.text}${d.reason.title ? `（${d.reason.title}）` : ''}` : ''}`);
     }
   }
   if (p.previous.length) {
@@ -71,7 +71,7 @@ export function renderCopyText(p: ContextPack): string {
       const unit = { monthly: '月額', yearly: '年額', one_time: '一括' } as const;
       const tax = { excluded: '税別', included: '税込' } as const;
       lines.push(`→ 候補の下書き（記録するかは利用者に聞く）：案件 ${d.projectId}／${d.label}／${d.period ? unit[d.period] : ''}${d.amount.toLocaleString('ja-JP')}円${d.tax ? `（${tax[d.tax]}）` : ''}` +
-        `${d.validFrom ? `／適用日 ${d.validFrom}` : ''}／根拠 ${d.sourceDocId}${d.approverInDoc ? `（資料には「承認者：${d.approverInDoc}」とある。記録するとチームの承認者が承認ページで確定する）` : ''}`);
+        `${d.validFrom ? `／適用日 ${d.validFrom}` : ''}／根拠 ${d.sourceDocId}${d.reason ? `／理由（資料の記載）：${d.reason}` : ''}${d.approverInDoc ? `（資料には「承認者：${d.approverInDoc}」とある。記録するとチームの承認者が承認ページで確定する）` : ''}`);
     }
   }
   for (const c of p.docCandidates ?? []) {
@@ -83,6 +83,7 @@ export function renderCopyText(p: ContextPack): string {
     lines.push(`- 資料：${d.period ? unit[d.period] : ''}${d.amount.toLocaleString('ja-JP')}円${d.tax ? `（${tax[d.tax]}）` : ''}`);
     lines.push(`- 有効日：${d.validFrom ?? '資料に記載なし（承認した日から）'}`);
     lines.push(`- 出典：${c.docDate}の「${d.sourceTitle}」（ID ${d.sourceDocId}）：${c.line.slice(0, 80)}${d.approverInDoc ? `／資料には「承認者：${d.approverInDoc}」とある` : ''}`);
+    if (d.reason) lines.push(`- 理由（資料の記載）：${d.reason}`);
   }
   if (p.cautions.length) {
     lines.push('', '■ 注意');

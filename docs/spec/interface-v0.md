@@ -238,6 +238,18 @@ interface CandidateDraft {
 }
 ```
 
+決定の理由（SC-30）：
+
+```ts
+interface DecisionReason {
+  text: string;     // 会話や資料に理由として書かれたことだけ。作らない
+  docId?: string;   // 資料に書かれていれば doc:...
+  title?: string;
+}
+// Decision と DecisionView に reason?: DecisionReason。共有フォルダの proposed の記録にも reason（任意、v は 1 のまま）。
+// propose_decision に reason（任意）。project は案件ID・案件名・別名のどれでもよい。
+```
+
 これまでの経緯（SC-29）：
 
 ```ts

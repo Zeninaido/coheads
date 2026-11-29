@@ -24,6 +24,7 @@ export interface CandidateDraft {
   sourceDocId: string; // doc:...
   sourceTitle: string;
   approverInDoc?: string; // what the document says about who approved; a record, not an approval
+  reason?: string; // the document's 理由 line, if it has one (SC-30)
 }
 
 const PRICE = /価格|料金|見積|月額|年額|費用|単価|プラン|金額/;
@@ -94,6 +95,7 @@ export function candidateDraft(projectId: string, m: MoneyMention, body: string)
   const tax = /税別|税抜|外税/.test(m.line) ? 'excluded' : /税込|内税/.test(m.line) ? 'included' : undefined;
   const d = ctx.match(/(?:適用日|適用開始|開始日)[^\d\n]*(\d{4})[年\/-](\d{1,2})[月\/-](\d{1,2})/);
   const approver = body.match(/承認者\s*[:：]\s*(.+)/)?.[1]?.trim();
+  const reason = body.match(/理由\s*[:：]\s*(.+)/)?.[1]?.trim();
   return {
     projectId,
     label: /提案価格/.test(m.line) ? '提案価格' : '価格',
@@ -103,6 +105,7 @@ export function candidateDraft(projectId: string, m: MoneyMention, body: string)
     sourceDocId: m.docId,
     sourceTitle: m.title,
     approverInDoc: approver,
+    ...(reason ? { reason } : {}),
   };
 }
 

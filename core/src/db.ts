@@ -115,6 +115,8 @@ export async function migrate(db: Db) {
       classification text not null,
       supersedes text references decisions(id)
     );
+    -- Why the decision was made, and where that is written (SC-30). Added after the first stores were made.
+    alter table decisions add column if not exists reason jsonb;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,

@@ -81,7 +81,7 @@ ${body}</html>`;
 async function candidatesView(user: string): Promise<string> {
   const rows = await withStore(async db => {
     const cands = await db.query<any>(
-      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.recorded_at, d.recorded_by, d.sources, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.recorded_at, d.recorded_by, d.sources, d.reason, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' order by d.recorded_at`);
     const out = [];
     for (const c of cands) out.push({ ...c, mine: await can(db, user, 'approver', c.project_id) });
@@ -95,7 +95,7 @@ async function candidatesView(user: string): Promise<string> {
          <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">却下する</button></form>`
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     return `<li><div class="t">${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}</div>${buttons}</li>`;
+      <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}</div>${buttons}</li>`;
   }).join('');
   const fromDocs = await docCandidatesView(user);
   return `<h1>承認待ちの決定</h1>
@@ -133,7 +133,7 @@ async function docCandidatesView(user: string): Promise<string> {
     return `<li><div class="t">${esc(project)}：${esc(c.current.label)}</div>
 <table><tr><th>現行</th><th>資料の金額</th><th>有効日</th></tr>
 <tr><td>${esc(shownValue(c.current.value))}</td><td><b>${esc(draftValue(c))}</b></td><td>${esc(c.draft.validFrom ?? '資料に記載なし（承認した日から）')}</td></tr></table>
-<div class="m">出典：${esc(c.docDate)}の「${esc(c.draft.sourceTitle)}」<br>該当行：${esc(c.line)}${c.draft.approverInDoc ? `<br>資料に書かれた承認者：${esc(c.draft.approverInDoc)}（資料の記載です。チームの承認にはなりません）` : ''}</div>${buttons}</li>`;
+<div class="m">出典：${esc(c.docDate)}の「${esc(c.draft.sourceTitle)}」<br>該当行：${esc(c.line)}${c.draft.reason ? `<br>理由（資料の記載）：${esc(c.draft.reason)}` : ''}${c.draft.approverInDoc ? `<br>資料に書かれた承認者：${esc(c.draft.approverInDoc)}（資料の記載です。チームの承認にはなりません）` : ''}</div>${buttons}</li>`;
   }).join('');
   return `<h2>資料から見つかった候補</h2>
 <p class="note">いまの決定と違う金額が、「決定」と承認者の名前つきで、新しい資料に書かれています。承認するまで、AI はいまの決定で書きます。</p>
@@ -152,6 +152,7 @@ async function decideFromDoc(user: string, projectId: string, docId: string, amo
       value: { type: 'money' as const, amount: c.draft.amount, currency: 'JPY' as const, period: c.draft.period, tax: c.draft.tax },
       validFrom: c.draft.validFrom,
       sources: [{ adapterId: 'folder', uri: docId, title: c.draft.sourceTitle, updatedAt: doc ? new Date(doc.updated_at).toISOString() : undefined }],
+      ...(c.draft.reason ? { reason: { text: c.draft.reason, docId, title: c.draft.sourceTitle } } : {}),
     };
     const at = new Date();
     const id = randomUUID();
