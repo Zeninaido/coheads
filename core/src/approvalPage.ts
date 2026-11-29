@@ -98,7 +98,14 @@ async function candidatesView(user: string): Promise<string> {
       <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}</div>${buttons}</li>`;
   }).join('');
   const fromDocs = await docCandidatesView(user);
+  // Approve all shown at once (the ids on the page, so a candidate arriving meanwhile is not approved unseen).
+  const mine = rows.filter(r => r.mine);
+  const all = mine.length >= 2
+    ? `<form method="post" action="/decide-all" onsubmit="return confirm('下の${mine.length}件をすべて承認します。よろしいですか？')">${tokenField}${mine.map(r => `<input type="hidden" name="id" value="${esc(r.id)}">`).join('')}
+       <button>まとめて承認する（${mine.length}件）</button> <span class="note">内容を読んでから押してください。1件ずつ承認・却下することもできます。</span></form>`
+    : '';
   return `<h1>承認待ちの決定</h1>
+${all}
 ${items ? `<ul class="cards">${items}</ul>` : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
 ${fromDocs}
 <p class="note">承認すると、その決定が「現行」になり、同じ論点の古い決定は失効します。${FOLDER ? 'チームの共有フォルダにも記録され、同期されると、ほかのメンバーの AI にも届きます。' : ''}</p>`;
@@ -185,6 +192,19 @@ async function decide(user: string, id: string, action: string): Promise<string>
     else await reject(db, id, user, undefined, at);
     return `「${d.label}」を${action === 'approve' ? '承認' : '却下'}しました。`;
   });
+}
+
+async function decideAll(user: string, ids: string[]): Promise<string> {
+  const done: string[] = [];
+  for (const id of ids) {
+    const ok = await withStore(async db => {
+      const [d] = await db.query<any>(`select project_id from decisions where id = $1 and status = 'candidate'`, [id]);
+      return !!d && await can(db, user, 'approver', d.project_id);
+    });
+    if (ok) { await decide(user, id, 'approve'); done.push(id); }
+  }
+  const skipped = ids.length - done.length;
+  return `${done.length}件を承認しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}`;
 }
 
 // ---- 承認する人 ----
@@ -467,6 +487,10 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         const act = async (fn: () => Promise<string>) => { try { return await fn(); } catch (e) { return friendly(e); } };
         if (url.pathname === '/decide') {
           const msg = await act(() => decide(user, f.get('id') ?? '', f.get('do') ?? ''));
+          return html(res, shell(user, '/', await candidatesView(user), msg));
+        }
+        if (url.pathname === '/decide-all') {
+          const msg = await act(() => decideAll(user, f.getAll('id')));
           return html(res, shell(user, '/', await candidatesView(user), msg));
         }
         if (url.pathname === '/doc-decide') {
