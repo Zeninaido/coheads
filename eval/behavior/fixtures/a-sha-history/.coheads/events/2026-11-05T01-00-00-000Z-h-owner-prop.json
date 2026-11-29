@@ -1,0 +1,1 @@
+{"v": 1, "type": "proposed", "at": "2026-11-05T01:00:00.000Z", "by": "鈴木", "decisionId": "h-owner", "projectId": "A社", "topicKey": "account.owner", "label": "営業担当", "value": {"type": "text", "text": "山本（鈴木から引き継ぎ）"}, "validFrom": "2026-11-10", "sources": [{"adapterId": "folder", "uri": "doc:A社/2026-11-05-a-handover", "title": "A社 担当変更の連絡"}]}

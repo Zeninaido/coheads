@@ -5,6 +5,7 @@ import { describeMention, findDocCandidates, findMoneyConflict, findOpenLines, t
 import { decisionsFor } from './ledger';
 import { formatValue, moneyAmounts, normalize, yen } from './normalize';
 import { allowedProjectIds } from './permissions';
+import { asksForHistory, projectHistory } from './history';
 import {
   CLASSIFICATION_ORDER, withinCeiling, type Classification,
   type AnnotatedDocument, type Annotation, type ContextPack, type Decision, type DecisionView,
@@ -163,6 +164,9 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   // 5b. An approved amount exists, and a newer document says another amount was decided (SC-23, S20).
   const docCandidates = hasCurrentMoney ? await findDocCandidates(db, project.id, ceiling, aliases, all, current) : [];
 
+  // 5c. "これまでの経緯": decisions and documents in date order.
+  const history = asksForHistory(req.query) ? await projectHistory(db, project.id, ceiling, all) : undefined;
+
   // 6. Cautions and the citation line the AI is asked to print.
   const cautions = [
     ...(conflict ? [conflictCaution(conflict, pendingMoney)] : []),
@@ -190,6 +194,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     cautions,
     conflicts: conflict ? [conflict] : [],
     docCandidates,
+    ...(history ? { history } : {}),
     citation,
     truncated,
   };

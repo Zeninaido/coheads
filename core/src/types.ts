@@ -115,6 +115,8 @@ export interface ContextPack {
   conflicts?: import('./conflicts').MoneyConflict[];
   /** Newer documents that state a decided amount different from the current one; not recorded until approved (SC-23). */
   docCandidates?: import('./conflicts').DocCandidate[];
+  /** The project's story in date order, when the request asks about it ("これまでの経緯"). */
+  history?: { entries: import('./history').HistoryEntry[]; omitted: number };
   citation: string;
   ceiling: Classification;
   truncated: boolean;
