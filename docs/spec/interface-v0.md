@@ -175,6 +175,7 @@ interface ContextPack {
   cautions: string[];        // 例 "納期を確定事項として書かない"
   conflicts?: MoneyConflict[]; // 資料どうしの金額の食い違い（試し実装で追加、SC-17）
   docCandidates?: DocCandidate[]; // 現行と違う金額を「決定」と承認者つきで書いた新しい資料（SC-27）。承認されるまで現行にならない
+  history?: { entries: HistoryEntry[]; omitted: number }; // 経緯を聞かれたときだけ（SC-29）。古い順
   citation: string;          // 出典の表示。データとして渡し、AIへの指示文にはしない（試し実装で変更）
   ceiling: Classification;   // この出力先に渡した上限
   truncated: boolean;        // 分量の上限で省いたものがあるか
@@ -236,6 +237,21 @@ interface CandidateDraft {
   approverInDoc?: string;  // 資料に書かれた承認者。記録の参考で、承認ではない
 }
 ```
+
+これまでの経緯（SC-29）：
+
+```ts
+interface HistoryEntry {
+  date: ISODate;   // 決定は承認した日、候補は記録した日、資料は資料の日付
+  kind: 'decision' | 'candidate' | 'rejected' | 'document';
+  text: string;    // 例 "チームの決定（提案価格）：月額120,000円（税別）（佐藤が承認、2026-11-24から有効）"
+  source?: { docId?: string; title?: string };
+}
+```
+
+- 依頼に「経緯」「これまで」「今まで」「引き継」「背景」「経過」「振り返」「履歴」などがあるときだけ作る。ほかの依頼では作らない（いつもの返答を短く保つ）。
+- 決定（承認済み・置き換えられたもの）、承認待ちの候補、却下された候補、案件の資料すべて（出力先の上限の範囲内）を、日付の古い順に並べる。同じ日は、決定 → 却下 → 候補 → 資料の順。
+- 資料は、新しいものから12件まで、決定・理由・未確定などが書かれた要点の行（3行まで）を添える。それより古い資料は題名だけ。全体で40件を超えたら、古いものから省き、省いた数を書く。
 
 資料から読む候補と未確定の事項（SC-23 の方針、SC-27 で実装）：
 

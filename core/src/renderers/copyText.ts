@@ -47,6 +47,11 @@ export function renderCopyText(p: ContextPack): string {
       else lines.push(`- ${o.label}${o.note ? '：' + o.note : ''}`);
     }
   }
+  if (p.history) {
+    lines.push('', '■ これまでの経緯（古い順）');
+    if (p.history.omitted) lines.push(`- （これより前に ${p.history.omitted} 件。古いものは省いた）`);
+    for (const e of p.history.entries) lines.push(`- ${e.date} ${e.text}${e.kind !== 'document' && e.source?.title ? `（出典：${e.source.title}）` : ''}`);
+  }
   if (p.documents.length) {
     lines.push('', '■ 関連資料');
     for (const d of p.documents) {
