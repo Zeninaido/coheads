@@ -187,7 +187,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const docCandidates = hasCurrentMoney ? await findDocCandidates(db, project.id, ceiling, aliases, all, current) : [];
 
   // 5c. "これまでの経緯": decisions and documents in date order.
-  const history = asksForHistory(req.query) ? await projectHistory(db, project.id, ceiling, all) : undefined;
+  const history = asksForHistory(req.query) ? await projectHistory(db, project.id, ceiling, all, { current: new Set(current.map(d => d.id)) }) : undefined;
 
   // 6. Cautions and the citation line the AI is asked to print.
   const cautions = [

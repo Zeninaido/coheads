@@ -36,10 +36,15 @@ export function keyLines(body: string, max = 3): string[] {
   return out;
 }
 
-function decisionText(d: Decision): string {
+function decisionText(d: Decision, shownAsCurrent = false): string {
   const who = d.approvedBy?.id ? `${d.approvedBy.id}が承認` : '承認';
   const from = d.validFrom ? `、${d.validFrom}から有効` : '';
   const ended = d.status === 'retired' && d.validTo ? `（${d.validTo}に、後の決定で置き換え）` : '';
+  // Already written out, with its reason, under the current decisions: here only when, who and a short value (#65).
+  if (shownAsCurrent) {
+    const value = formatValue(d.value);
+    return `チームの決定（${d.label}）：${value.length <= 30 ? value : '内容は現行の決定のとおり'}（${who}${from}）`;
+  }
   const why = d.reason ? `。理由：${d.reason.text}` : '';
   return `チームの決定（${d.label}）：${formatValue(d.value)}（${who}${from}）${ended}${why}`;
 }
@@ -49,6 +54,8 @@ export interface HistoryOptions {
   detailedDocs?: number;
   /** Entries beyond this many (the oldest first) are left out and counted. */
   maxEntries?: number;
+  /** Decisions written out in full under the current decisions; the history lists them briefly. */
+  current?: Set<string>;
 }
 
 /**
@@ -63,7 +70,7 @@ export async function projectHistory(db: Db, projectId: string, ceiling: Classif
   for (const d of decisions) {
     const src = d.sources.find(s => s.uri.startsWith('doc:'));
     const source = src ? { docId: src.uri, title: src.title } : undefined;
-    if (d.approvedAt && (d.status === 'approved' || d.status === 'retired')) entries.push({ date: localDay(d.approvedAt), kind: 'decision', text: decisionText(d), source });
+    if (d.approvedAt && (d.status === 'approved' || d.status === 'retired')) entries.push({ date: localDay(d.approvedAt), kind: 'decision', text: decisionText(d, opts.current?.has(d.id)), source });
     else if (d.status === 'candidate') entries.push({ date: localDay(d.recordedAt), kind: 'candidate', text: `承認待ちの候補（${d.label}）：${formatValue(d.value)}（${d.recordedBy.id}が記録。まだ決定ではない）`, source });
     else if (d.status === 'rejected') entries.push({ date: localDay(d.recordedAt), kind: 'rejected', text: `却下された候補（${d.label}）：${formatValue(d.value)}（決定にはならなかった）`, source });
   }

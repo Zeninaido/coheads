@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(async () => { await db.close(); });
 
 describe('決定の理由', () => {
-  test('候補と一緒に記録し、承認したあと、現行の決定と経緯に出る', async () => {
+  test('候補と一緒に記録し、承認したあと、現行の決定に出る（経緯には日付と値だけ）', async () => {
     const c = await propose(db, { projectId: 'a-sha', topicKey: 'support.onboarding', label: '導入支援', value: { type: 'text', text: '初期設定の代行を無償' },
       sources: [{ adapterId: 'folder', uri: 'doc:x' }], reason: { text: '他社が初期費用を無料にしているため', docId: 'doc:x', title: '導入支援の方針' }, by: { type: 'user', id: 'suzuki' } });
     expect(c.reason).toEqual({ text: '他社が初期費用を無料にしているため', docId: 'doc:x', title: '導入支援の方針' });
@@ -32,7 +32,9 @@ describe('決定の理由', () => {
     const pack = await buildContextPack(db, [folder], { userId: 'suzuki', query: 'A社のこれまでの経緯', destination: dest, asOf: '2026-11-30' });
     const text = renderCopyText(pack);
     expect(text).toContain('- 導入支援：初期設定の代行を無償／2026-11-26から有効（チームで11/26に承認）／理由：他社が初期費用を無料にしているため（導入支援の方針）');
-    expect(text).toContain('チームの決定（導入支援）：初期設定の代行を無償（satoが承認、2026-11-26から有効）。理由：他社が初期費用を無料にしているため');
+    // The history lists it briefly; its reason is under the current decisions only (#65, SC-38).
+    expect(text).toContain('チームの決定（導入支援）：初期設定の代行を無償（satoが承認、2026-11-26から有効）');
+    expect(text.split('他社が初期費用を無料にしているため')).toHaveLength(2);
   });
 
   test('理由のない決定は、理由の欄なし（作らない）', async () => {

@@ -4,7 +4,7 @@ import { connect, reset, type Db } from '../src/db';
 import type { FolderAdapter } from '../src/adapters/folder';
 import { buildContextPack } from '../src/contextPack';
 import { asksForHistory, keyLines, projectHistory } from '../src/history';
-import { decisionsFor, propose, reject } from '../src/ledger';
+import { approve, decisionsFor, propose, reject } from '../src/ledger';
 import { renderCopyText } from '../src/renderers/copyText';
 import { seedBase, seedPriceHistory } from '../src/seed';
 
@@ -88,5 +88,21 @@ describe('これまでの経緯（S22）', () => {
     const pack = await buildContextPack(db, [folder], { userId: 'suzuki', query: 'A社のこれまでの経緯', destination: { id: 'x', ceiling: 'internal' }, asOf: '2026-11-30' });
     expect(pack.history!.entries.some(e => e.source?.docId === 'doc:2026-11-18-a-weekly')).toBe(false);
     await db.query(`update documents set classification = 'internal' where id = '2026-11-18-a-weekly'`);
+  });
+
+  test('現行の決定に全文がある決定は、経緯では日付・承認者・短い値だけ（#65）', async () => {
+    const long = '導入支援として、初期設定の代行とデータ移行の手伝いを無償で行い、操作説明会を2回開く';
+    const d = await propose(db, { projectId: 'a-sha', topicKey: 'support.policy', label: '導入支援の方針', value: { type: 'text', text: long }, sources: [],
+      by: { type: 'user', id: 'suzuki' }, at: new Date('2026-11-28T10:00:00+09:00'), reason: { text: '他社が初期費用を無料にしているため' } });
+    await approve(db, d.id, 'sato', new Date('2026-11-28T11:00:00+09:00'));
+    const pack = await ask('A社のこれまでの経緯');
+    const texts = pack.history!.entries.filter(e => e.kind === 'decision').map(e => e.text);
+    expect(texts).toContain('チームの決定（導入支援の方針）：内容は現行の決定のとおり（satoが承認、2026-11-28から有効）');
+    expect(texts).toContain('チームの決定（提案価格）：月額120,000円（税別）（satoが承認、2026-11-24から有効）');
+    // The replaced decision is not under the current ones, so it keeps its value in the history.
+    expect(texts[0]).toContain('月額100,000円');
+    const text = renderCopyText(pack);
+    expect(text.split('他社が初期費用を無料にしているため')).toHaveLength(2); // the reason once, under the current decisions
+    expect(text).toContain(long);
   });
 });
