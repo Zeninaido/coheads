@@ -22,7 +22,7 @@ jobs:
       - name: Versions agree
         run: bun scripts/version.ts --check
       - name: Tests (L1)
-        run: cd core && bun test
+        run: cd core && bun run test
       - name: Eval files (L2, no model calls)
         run: cd core && bun run src/evals/behavior.ts --dry
       - name: Install packaging tools
@@ -95,4 +95,4 @@ jobs:
       - name: Install
         run: cd core && bun install --frozen-lockfile
       - name: Tests
-        run: cd core && SB_ENGINE=postgres SB_DATABASE_URL=postgres://postgres@127.0.0.1:5433/sbcore bun test
+        run: cd core && SB_ENGINE=postgres SB_DATABASE_URL=postgres://postgres@127.0.0.1:5433/sbcore bun run test

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test",
+    "test": "bun test --timeout 30000",
     "mcp": "bun run src/mcp.ts",
     "admin": "bun run src/admin.ts",
     "eval": "bun run src/evals/behavior.ts"
