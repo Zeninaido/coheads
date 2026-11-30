@@ -1,0 +1,171 @@
+// The second brain (SC-37): one-line notes and documents, searched by meaning, each result marked against the ledger.
+//
+// Anything can go in without approval (a thought, something learned, the gist of a document). What makes it a team's
+// head rather than a pile is the mark: a result that the ledger has since overtaken is handed over as 「旧い」, with the
+// decision that is current now. Two ways a result is marked:
+//   - it states an amount that is no longer current (the same rule as get_context's annotations), or
+//   - it is about the same thing as a decision (by meaning) and was written before that decision was made,
+//     or it is closer to a decision that has been replaced than to the one that replaced it.
+// Search is meaning first (vectors kept in the store, table memory_vectors) and word overlap together, so a result
+// is found whether the words match or not. Without the model (not downloaded yet) it is word overlap only, and says so.
+import { createHash } from 'node:crypto';
+import type { Db } from './db';
+import { cosine, type Embedder } from './embed';
+import { annotate } from './contextPack';
+import { aliasMap } from './adapters/folder';
+import { decisionsFor, localDate } from './ledger';
+import { bigrams, bigramScores, formatValue, normalize } from './normalize';
+import { CLASSIFICATION_ORDER, type Classification, type Decision } from './types';
+
+export interface MemoryHit {
+  docId: string;
+  projectId: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  snippet: string;
+  /** Why the result is no longer to be used as it stands; empty when nothing in the ledger overtakes it. */
+  old: string[];
+  /** The current decisions the marks refer to. */
+  current: { label: string; value: string; decidedOn: string }[];
+}
+
+export interface MemoryResult {
+  hits: MemoryHit[];
+  byMeaning: boolean;
+}
+
+interface Row { id: string; project_id: string; title: string; body: string; body_norm: string; updated_at: string }
+
+const passage = (r: { title?: string | null; body: string }) => `${r.title ?? ''}\n${r.body}`.slice(0, 1200);
+const stampOf = (r: Row) => createHash('sha1').update(passage(r)).digest('hex').slice(0, 16);
+const day = (iso?: string) => (iso ? localDate(new Date(iso)) : '');
+const mmdd = (d: string) => (d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : '');
+
+export async function ensureVectorTable(db: Db) {
+  await db.exec(`create table if not exists memory_vectors (
+    doc_id text primary key, model text not null, stamp text not null, vec real[] not null)`);
+}
+
+/** Vectors for documents that have none yet for this model, or whose text changed. Removed documents lose theirs. */
+async function ensureVectors(db: Db, rows: Row[], e: Embedder): Promise<Map<string, number[]>> {
+  await ensureVectorTable(db);
+  await db.query('delete from memory_vectors where not exists (select 1 from documents d where d.id = doc_id)');
+  const have = new Map((await db.query<{ doc_id: string; model: string; stamp: string; vec: number[] }>(
+    'select doc_id, model, stamp, vec from memory_vectors where doc_id = any($1::text[])', [rows.map(r => r.id)])).map(v => [v.doc_id, v]));
+  const todo = rows.filter(r => { const h = have.get(r.id); return !h || h.model !== e.id || h.stamp !== stampOf(r); });
+  if (todo.length) {
+    const vecs = await e.embed(todo.map(passage), 'passage');
+    for (let i = 0; i < todo.length; i++) {
+      const vec = Array.from(vecs[i]);
+      await db.query(
+        `insert into memory_vectors (doc_id, model, stamp, vec) values ($1,$2,$3,$4::real[])
+         on conflict (doc_id) do update set model = excluded.model, stamp = excluded.stamp, vec = excluded.vec`,
+        [todo[i].id, e.id, stampOf(todo[i]), vec]);
+      have.set(todo[i].id, { doc_id: todo[i].id, model: e.id, stamp: stampOf(todo[i]), vec });
+    }
+  }
+  return new Map([...have].map(([k, v]) => [k, v.vec.map(Number)]));
+}
+
+/** Word-overlap similarity (shared bigrams over the smaller side), for when there is no model. */
+function overlap(a: string, b: string): number {
+  const A = bigrams(a), B = bigrams(b);
+  if (!A.size || !B.size) return 0;
+  let n = 0;
+  for (const x of A) if (B.has(x)) n++;
+  return n / Math.min(A.size, B.size);
+}
+const OVERLAP_SAME_TOPIC = 0.5;
+
+const decisionText = (d: Decision) => `${d.label}：${formatValue(d.value)}`;
+const decidedOn = (d: Decision) => d.validFrom ?? day(d.approvedAt);
+const effective = (d: Decision) => !!d.approvedAt && (d.status === 'approved' || (d.status === 'retired' && d.retiredReason === 'superseded'));
+const isCurrent = (d: Decision, asOf: string) => effective(d) && (!d.validFrom || d.validFrom <= asOf) && (!d.validTo || d.validTo > asOf);
+
+export async function searchMemory(
+  db: Db,
+  req: { query: string; projectIds: string[]; ceiling: Classification; limit?: number; asOf?: string },
+  embedder: Embedder | null,
+): Promise<MemoryResult> {
+  const limit = req.limit ?? 5;
+  const asOf = req.asOf ?? localDate(new Date());
+  if (!req.projectIds.length) return { hits: [], byMeaning: !!embedder };
+  const allowed = CLASSIFICATION_ORDER.slice(0, CLASSIFICATION_ORDER.indexOf(req.ceiling) + 1);
+  const rows = await db.query<Row>(
+    `select id, project_id, title, body, body_norm, updated_at from documents
+     where project_id = any($1::text[]) and classification = any($2::text[])`, [req.projectIds, allowed]);
+  if (!rows.length) return { hits: [], byMeaning: !!embedder };
+  const aliases = await aliasMap(db);
+
+  // Rank by meaning and by words, then merge the two rankings (reciprocal rank), so either kind of match surfaces.
+  const words = bigramScores(normalize(req.query, aliases), rows.map(r => r.body_norm));
+  const rank = new Map<string, number>();
+  const add = (order: number[]) => order.forEach((i, k) => rank.set(rows[i].id, (rank.get(rows[i].id) ?? 0) + 1 / (60 + k)));
+  add(rows.map((_, i) => i).filter(i => words[i] > 0).sort((a, b) => words[b] - words[a]));
+  let vecs: Map<string, number[]> | undefined;
+  if (embedder) {
+    vecs = await ensureVectors(db, rows, embedder);
+    const [q] = await embedder.embed([req.query], 'query');
+    const sims = rows.map(r => cosine(q, vecs!.get(r.id) ?? []));
+    add(rows.map((_, i) => i).sort((a, b) => sims[b] - sims[a]).slice(0, limit * 3));
+  }
+  const top = rows.filter(r => rank.has(r.id)).sort((a, b) => rank.get(b.id)! - rank.get(a.id)!).slice(0, limit);
+
+  // Marks against the ledger, per project.
+  const byProject = new Map<string, Decision[]>();
+  for (const pid of new Set(top.map(r => r.project_id))) byProject.set(pid, await decisionsFor(db, pid));
+  const decisionVecs = new Map<string, Float32Array>();
+  if (embedder) {
+    const all = [...byProject.values()].flat().filter(effective);
+    const v = await embedder.embed(all.map(decisionText), 'passage');
+    all.forEach((d, i) => decisionVecs.set(d.id, v[i]));
+  }
+  const sim = (r: Row, d: Decision) => embedder && vecs
+    ? cosine(vecs.get(r.id) ?? [], decisionVecs.get(d.id) ?? [])
+    : overlap(r.body_norm, normalize(decisionText(d), aliases));
+  const same = embedder ? embedder.sameTopic : OVERLAP_SAME_TOPIC;
+
+  const hits = top.map((r): MemoryHit => {
+    const ds = byProject.get(r.project_id) ?? [];
+    const current = ds.filter(d => isCurrent(d, asOf));
+    const replaced = ds.filter(d => effective(d) && !isCurrent(d, asOf));
+    const date = day(r.updated_at);
+    const old: string[] = [];
+    const cited = new Set<Decision>();
+    // Amounts: the same rule as everywhere else.
+    for (const a of annotate(r.body_norm, replaced, [], new Map(current.map(d => [d.topicKey, d])))) {
+      if (a.kind === 'superseded_value') { old.push(a.message); const d = current.find(c => c.id === a.decisionId); if (d) cited.add(d); }
+    }
+    for (const d of current) {
+      if (cited.has(d) || d.sources.some(s => s.uri === `doc:${r.id}` || s.uri === r.id)) continue;
+      const s = sim(r, d);
+      const earlier = replaced.filter(p => p.topicKey === d.topicKey);
+      const closerToOld = earlier.some(p => sim(r, p) >= same && sim(r, p) > s);
+      if (closerToOld) {
+        old.push(`失効した決め事と同じ内容。${mmdd(decidedOn(d))}に「${decisionText(d)}」に変わった（現行）`);
+        cited.add(d);
+      } else if (s >= same && date && date < decidedOn(d)) {
+        old.push(`この${r.id.includes('-メモ-') ? 'メモ' : '資料'}（${mmdd(date)}）のあと、${mmdd(decidedOn(d))}に「${decisionText(d)}」と決まった（現行）`);
+        cited.add(d);
+      }
+    }
+    return {
+      docId: `doc:${r.id}`, projectId: r.project_id, title: r.title, date,
+      snippet: r.body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      old, current: [...cited].map(d => ({ label: d.label, value: formatValue(d.value), decidedOn: decidedOn(d) })),
+    };
+  });
+  return { hits, byMeaning: !!embedder };
+}
+
+/** What the AI receives. States facts and where they come from; the mark comes first so it is not missed. */
+export function renderMemory(m: MemoryResult): string {
+  if (!m.hits.length) return '（残したメモと資料に、該当するものはありません）';
+  const lines = ['【残したメモと資料】' + (m.byMeaning ? '' : '（意味で探す準備中のため、言葉の一致で探した）')];
+  for (const h of m.hits) {
+    lines.push('', `- ${h.old.length ? '［旧い］' : ''}${h.title}（${h.date}、案件 ${h.projectId}、ID ${h.docId}）`, `  抜粋：${h.snippet}`);
+    for (const o of h.old) lines.push(`  ※ 旧い：${o}`);
+  }
+  if (m.hits.some(h => h.old.length)) lines.push('', '［旧い］が付いたものは、今の決め事として使わない。現行は ※ の決め事。');
+  return lines.join('\n');
+}

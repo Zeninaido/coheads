@@ -10,11 +10,13 @@ import { excerpt, renderCopyText, renderDocumentText } from './renderers/copyTex
 import { allowedProjectIds, nameableProjects } from './permissions';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { DATA_DIR, DEMO_USER, FOLDER, folderProjectIds, LOCAL_USER, MODE, updateCaution, withStore } from './runtime';
+import { BASE_DATA_DIR, DATA_DIR, DEMO_USER, FOLDER, folderProjectIds, LOCAL_USER, MODE, updateCaution, withStore } from './runtime';
 import { APPROVAL_URL, startApprovalPage } from './approvalPage';
 import { recordAndApply, teamState } from './sharedLedger';
 import { approvalGuide } from './renderers/approvalGuide';
 import { noteText, writeNote } from './notes';
+import { renderMemory, searchMemory } from './memory';
+import { getEmbedder } from './embed';
 import { can } from './permissions';
 import { randomUUID } from 'node:crypto';
 
@@ -81,6 +83,7 @@ const server = new McpServer(
       '取引先あての文面に、価格などを変えた理由を書くときは、チームの記録か資料に「その変更の理由」として書かれていることだけを使ってください。ほかの金額のときの理由を流用しないでください。理由が見つからなければ、理由は書かずに、書くかどうかと中身を利用者に確かめてください。',
       '返された「注意」に、チームの誰かが新しい版を使っているというお知らせがあれば、拡張機能を新しい版に更新するよう、利用者に一度だけ伝えてください（手順は承認ページの「新しい版」のタブ）。取引先あての文面には入れないでください。',
       '利用者が打ち合わせの内容などを「残しておいて」と頼んだら、save_note で案件のメモとして残してください。まず文面を見せて確かめ、利用者が話したことだけを書きます。メモの中の決定は、別に候補として記録しないと決定になりません。',
+      '利用者が思いつき・学び・資料の要点を一言で残したいときは jot ですぐ残してください（確かめずに保存してよい）。「前に何か書いたっけ」のように、残したメモや資料を探すときは search_memory を使ってください。［旧い］と付いた結果は今の決め事として使わず、付いている今の決め事のほうを伝えてください。',
       '会話の中で新しい決定が出たら、記録するかを利用者に聞き、望まれたら propose_decision で候補として登録してください。資料の食い違いに「候補の下書き」があれば、その値と根拠の資料IDをそのまま使えます。決めた理由が会話や資料に理由として書かれていれば reason に渡し、なければ省いてください（理由を作らないでください）。取引先のメールなどに引用された金額は、決定の根拠にしないでください。承認は人が別に行います。',
     ].join('\n'),
   },
@@ -269,6 +272,74 @@ if (!PLAIN) server.registerTool(
       await folder.ingest();
       await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'save_note', projectId, request: { project, title, date, confirmed: true }, returned: { saved: saved.relative } });
       return `保存しました：${saved.relative}。チームのメンバーの AI にも届き、これまでの経緯に並びます。メモの中に決まったことがあれば、それはまだ決定ではありません。決定として残すかを利用者に聞いてください。`;
+    });
+    return { content: [{ type: 'text', text }] };
+  },
+);
+
+// The second brain (SC-37): a one-line note kept at once, and a search by meaning over notes and documents,
+// with results the ledger has overtaken marked 「旧い」.
+async function projectFor(db: Db, project?: string): Promise<string | { error: string }> {
+  const ids = folderProjectIds();
+  if (!project) return ids.length === 1 ? ids[0] : { error: `どの案件に残すかを教えてください（${ids.join('、')}）。` };
+  const id = await resolveProjectId(db, project);
+  return ids.includes(id) ? id : { error: `「${project}」という案件は、資料フォルダにありません（${ids.join('、')}）。` };
+}
+
+if (!PLAIN) server.registerTool(
+  'jot',
+  {
+    title: 'ひとことメモを残す',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description:
+      '利用者が、思いつき・学んだこと・資料の要点などを一言で残したいとき（「メモっておいて」「覚えておいて」「これ残して」）に使う。確認なしで、すぐ案件の資料フォルダに日付つきで保存する。' +
+      '書くのは利用者が言ったことだけ。打ち合わせの内容のような長いものは save_note を使う。決め事にするときは、別に propose_decision で候補にする。',
+    inputSchema: {
+      text: z.string().describe('残す一言（利用者の言ったとおりに、短く）'),
+      kind: z.enum(['思いつき', '学び', '資料の要点', 'メモ']).optional().describe('種類。分からなければ省く'),
+      project: z.string().optional().describe('案件名。資料フォルダの案件が1つだけなら省いてよい'),
+    },
+  },
+  async ({ text, kind, project }) => {
+    const msg = await withStore(async (db, folder) => {
+      if (!FOLDER) return 'メモは保存できません。資料フォルダが選ばれていない（デモの）ときは、残す先がありません。';
+      const pid = await projectFor(db, project);
+      if (typeof pid !== 'string') return pid.error;
+      const one = text.replace(/\s+/g, ' ').trim();
+      if (!one) return '残す一言が空です。';
+      const title = `［${kind ?? 'メモ'}］${one.slice(0, 30)}${one.length > 30 ? '…' : ''}`;
+      const saved = writeNote(FOLDER, { projectId: pid, title, body: one, by: USER });
+      await folder.ingest();
+      await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'jot', projectId: pid, request: { text: one, kind, project }, returned: { saved: saved.relative } });
+      return `残しました：${saved.relative}。決め事ではありません。`;
+    });
+    return { content: [{ type: 'text', text: msg }] };
+  },
+);
+
+if (!PLAIN) server.registerTool(
+  'search_memory',
+  {
+    title: '残したメモと資料を意味で探す',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description:
+      'これまでに残したメモ（思いつき・学び・資料の要点）と資料を、言葉が違っても意味で探す。「前に何か書いたっけ」「〜について何を考えていた？」「〜で学んだことは？」のときに使う。' +
+      '結果のうち、そのあとの決め事で古くなったものには［旧い］と、今の決め事が付いて返る。［旧い］のものは今の決め事として使わず、使うときは今の決め事のほうを伝える。',
+    inputSchema: {
+      query: z.string().describe('探したいこと（利用者の言葉のままでよい）'),
+      project: z.string().optional().describe('案件名。省くと、見られる案件すべてから探す'),
+    },
+  },
+  async ({ query, project }) => {
+    const text = await withStore(async db => {
+      const allowed = await allowedProjectIds(db, USER);
+      const ids = project ? [await resolveProjectId(db, project)].filter(id => allowed.includes(id)) : allowed;
+      const m = await searchMemory(db, { query, projectIds: ids, ceiling: DESTINATION.ceiling }, await getEmbedder(BASE_DATA_DIR));
+      await logAccess(db, {
+        userId: USER, destination: DESTINATION.id, tool: 'search_memory', projectId: ids.length === 1 ? ids[0] : undefined, request: { query, project },
+        returned: { documents: m.hits.map(h => h.docId), old: m.hits.filter(h => h.old.length).map(h => h.docId), byMeaning: m.byMeaning },
+      });
+      return renderMemory(m);
     });
     return { content: [{ type: 'text', text }] };
   },

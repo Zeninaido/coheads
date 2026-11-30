@@ -21,6 +21,8 @@ bun build src/mcp.ts --target=node --format=esm --external ./pgliteAssetsBun --o
 find "$OUT/server" -maxdepth 1 \( -name '*.wasm' -o -name '*.data' \) -delete
 cp node_modules/@electric-sql/pglite/dist/pglite.wasm node_modules/@electric-sql/pglite/dist/initdb.wasm \
    node_modules/@electric-sql/pglite/dist/pglite.data "$OUT/server/assets/"
+# The meaning search runs onnxruntime's WebAssembly build (no native binaries). The model itself is downloaded on first use.
+cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs "$OUT/server/assets/"
 cp -r "$ROOT/corpus" "$OUT/server/demo-corpus"
 cp "$ROOT/packaging/mcpb/manifest.json" "$ROOT/LICENSE" "$OUT/"
 mcpb validate "$OUT/manifest.json"

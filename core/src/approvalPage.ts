@@ -323,6 +323,8 @@ const WHAT: Record<string, string> = {
   save_note: 'AI がチームのメモを残した',
   save_note_preview: 'AI が残すメモの文面を見せた（まだ保存していない）',
   copy_text: 'ほかの AI に貼る文面を作った',
+  jot: 'AI がひとことメモを残した',
+  search_memory: 'AI が残したメモと資料を探した',
 };
 
 /** The plain words for one record in 「AI に渡したもの」 (a note shown for checking is not a note kept, #55). */

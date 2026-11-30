@@ -1,0 +1,122 @@
+// The second brain (SC-37): one-line notes kept at once, found by meaning, and marked 「旧い」 when the ledger has moved on.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connect, reset, type Db } from '../src/db';
+import { FolderAdapter } from '../src/adapters/folder';
+import { approve, propose } from '../src/ledger';
+import { grant } from '../src/permissions';
+import { renderMemory, searchMemory } from '../src/memory';
+import type { Embedder } from '../src/embed';
+
+// A stand-in for the model: one dimension per idea, so "OpenAI のアプリ" lands near "ChatGPT" without sharing a word.
+const IDEAS = [['ChatGPT', 'OpenAI', 'タブ'], ['価格', '金額', '円', '見積'], ['散歩', '色', '画面'], ['評価', '検証', 'L2', '3回']];
+let embedCalls = 0;
+const fake: Embedder = {
+  id: 'fake', sameTopic: 0.8,
+  embed: async texts => texts.map(t => { embedCalls++; return Float32Array.from(IDEAS.map(ws => ws.filter(w => t.includes(w)).length)); }),
+};
+
+const P = 'Coheads開発';
+const root = mkdtempSync(join(tmpdir(), 'coheads-memory-'));
+const by = { type: 'user' as const, id: 'Hiroto' };
+let db: Db;
+const note = (name: string, date: string, title: string, body: string) =>
+  writeFileSync(join(root, P, name), `---\ntitle: ${title}\ndate: ${date}\n---\n# ${title}\n\n${body}\n`);
+
+beforeAll(async () => {
+  mkdirSync(join(root, P));
+  note('2026-11-28-メモ-ChatGPT.md', '2026-11-28', '［思いつき］ChatGPT 用のタブを作る', 'ChatGPT 用のタブを承認ページに作る予定。');
+  note('2026-12-01-メモ-ChatGPT2.md', '2026-12-01', '［学び］ChatGPT のふつうのチャット', 'ChatGPT のふつうのチャットはツールを使えなかった。タブは今は作らない。');
+  note('2026-11-20-見積.md', '2026-11-20', '見積のメモ', '見積の価格は月額100,000円（税別）。');
+  note('2026-11-29-メモ-散歩.md', '2026-11-29', '［思いつき］散歩で', '散歩していて、承認ページの画面の色を変えたいと思った。');
+  db = await connect();
+  await reset(db);
+  await db.query(`insert into workspaces values ('local', 'personal', 'self')`);
+  await db.query(`insert into projects values ($1, 'local', $1, $2::text[], 'internal')`, [P, []]);
+  await grant(db, { subject: { type: 'user', id: 'Hiroto' }, relation: 'member', resource: { type: 'project', id: P } });
+  await grant(db, { subject: { type: 'user', id: 'Hiroto' }, relation: 'approver', resource: { type: 'project', id: P } });
+  await new FolderAdapter(db, root, { [P]: P }, { prefixIds: true }).ingest();
+  const ok = async (input: Parameters<typeof propose>[1], at: string) => approve(db, (await propose(db, input)).id, 'Hiroto', new Date(at));
+  const text = (label: string, t: string, validFrom: string) => ({ projectId: P, topicKey: `topic.${label}`, label, value: { type: 'text' as const, text: t }, validFrom, sources: [], by });
+  await ok(text('ChatGPT 対応', '承認ページに ChatGPT 用のタブを作る', '2026-11-29'), '2026-11-29T12:00:00+09:00');
+  await ok(text('ChatGPT 対応', 'ChatGPT 用のタブは今は作らない。ふつうのチャットはほかの AI に貼るでいく', '2026-11-30'), '2026-11-30T12:00:00+09:00');
+  const price = (amount: number, validFrom: string) => ({ projectId: P, topicKey: 'proposal.price', label: '提案価格', value: { type: 'money' as const, amount, currency: 'JPY', period: 'monthly' as const, tax: 'excluded' as const }, validFrom, sources: [], by });
+  await ok(price(100000, '2026-11-01'), '2026-11-01T12:00:00+09:00');
+  await ok(price(120000, '2026-11-24'), '2026-11-24T12:00:00+09:00');
+});
+afterAll(async () => { await db.close(); });
+
+const search = (query: string, e: Embedder | null = fake) => searchMemory(db, { query, projectIds: [P], ceiling: 'internal', asOf: '2026-12-02' }, e);
+
+describe('意味で探す', () => {
+  test('言葉が違っても意味で見つかる。決め事より前の同じ件のメモには［旧い］と今の決め事が付く', async () => {
+    const m = await search('OpenAI のアプリへの対応はどうする？');
+    expect(m.byMeaning).toBe(true);
+    const old = m.hits.find(h => h.title.includes('タブを作る'))!;
+    expect(old).toBeDefined();
+    expect(old.old.join()).toContain('今は作らない');
+    expect(old.current[0]).toMatchObject({ label: 'ChatGPT 対応', decidedOn: '2026-11-30' });
+    // Written after the decision: found, not marked.
+    expect(m.hits.find(h => h.title.includes('ふつうのチャット'))!.old).toEqual([]);
+    const text = renderMemory(m);
+    expect(text).toContain('［旧い］［思いつき］ChatGPT 用のタブを作る');
+    expect(text).toContain('※ 旧い：');
+    expect(text).toContain('このメモ（11/28）のあと');
+    expect(text.replaceAll(P, '')).not.toMatch(/Coheads|台帳|search_memory/);
+  });
+
+  test('現行でない金額を書いた資料には、現行の金額を添えて［旧い］が付く。関係のないメモには付かない', async () => {
+    const m = await search('お客さんに出す金額');
+    const quote = m.hits.find(h => h.title === '見積のメモ')!;
+    expect(quote.old.join()).toContain('現行は月額120,000円');
+    const walk = (await search('散歩で思いついたこと')).hits.find(h => h.title.includes('散歩'))!;
+    expect(walk.old).toEqual([]);
+  });
+
+  test('ベクトルは保存して使い回す（同じ資料をもう一度ベクトルにしない）', async () => {
+    await search('画面の色');
+    const before = embedCalls;
+    await search('画面の色');
+    const rows = await db.query<{ n: number }>('select count(*)::int as n from memory_vectors');
+    expect(rows[0].n).toBe(4);
+    expect(embedCalls - before).toBeLessThanOrEqual(1 + 4); // the query and the decisions, not the documents
+  });
+
+  test('モデルがまだないときは、言葉の一致で探して、そう伝える。印は同じ規則で付く', async () => {
+    const m = await search('ChatGPT のタブ', null);
+    expect(m.byMeaning).toBe(false);
+    expect(renderMemory(m)).toContain('言葉の一致で探した');
+    expect(m.hits.find(h => h.title.includes('タブを作る'))!.old.length).toBe(1);
+  });
+
+  test('見られない案件からは探さない', async () => {
+    expect((await searchMemory(db, { query: 'ChatGPT', projectIds: [], ceiling: 'internal' }, fake)).hits).toEqual([]);
+  });
+});
+
+describe('ひとことメモ（MCP）', () => {
+  test('確認なしで、すぐ案件のフォルダに日付つきで残り、探すと見つかる', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'coheads-jot-'));
+    mkdirSync(join(folder, P));
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: ['run', join(import.meta.dir, '..', 'src', 'mcp.ts')],
+      env: { ...process.env, SB_FOLDER: folder, SB_USER: 'Hiroto', SB_DATA_DIR: join(mkdtempSync(join(tmpdir(), 'coheads-jot-data-')), 'd'), SB_APPROVAL_PAGE: '0', SB_EMBED: 'off' } as Record<string, string>,
+    });
+    const client = new Client({ name: 'test', version: '0' });
+    await client.connect(transport);
+    try {
+      const names = (await client.listTools()).tools.map(t => t.name);
+      expect(names).toEqual(expect.arrayContaining(['jot', 'search_memory']));
+      const r: any = await client.callTool({ name: 'jot', arguments: { text: 'ベクトル検索は WASM 版なら拡張機能に入る', kind: '学び' } });
+      expect(r.content[0].text).toMatch(/^残しました：Coheads開発\/\d{4}-\d{2}-\d{2}-メモ-［学び］ベクトル検索は WASM 版なら拡張機能に入る\.md。決め事ではありません。$/);
+      const file = readdirSync(join(folder, P)).find(n => n.includes('学び'))!;
+      expect(readFileSync(join(folder, P, file), 'utf8')).toContain('ベクトル検索は WASM 版なら拡張機能に入る');
+      const s: any = await client.callTool({ name: 'search_memory', arguments: { query: 'WASM 版' } });
+      expect(s.content[0].text).toContain('［学び］ベクトル検索は WASM 版');
+    } finally { await client.close(); }
+  }, 60000);
+});
