@@ -190,6 +190,49 @@ describe('approvers set on the approval page (recorded as events)', () => {
     expect(n).toBe(1);
   });
 });
+
+describe('clocks that disagree (#61)', () => {
+  const skew = mkdtempSync(join(tmpdir(), 'coheads-skew-'));
+  const cand = (id: string, at: string, amount: number) => ({ v: 1 as const, type: 'proposed' as const, at, by: '鈴木', decisionId: id,
+    projectId: 'A社', topicKey: 'proposal.price', label: '提案価格', value: money(amount), validFrom: '2026-12-01', sources: [] });
+  const approvedStatus = async (db: Db, id: string) =>
+    (await db.query<{ status: string }>('select status from decisions where id = $1', [id]))[0]?.status;
+
+  test('an approval written by a clock behind the proposer is recorded after the candidate', async () => {
+    const s = await member('鈴木', skew), t = await member('佐藤', skew);
+    await recordAndApply(s.db, skew, cand('k-1', '2026-12-01T10:00:00.000Z', 100000), PROJECTS); // 鈴木's clock is ahead
+    await t.sync();
+    const name = await recordAndApply(t.db, skew, { v: 1, type: 'approved', at: '2026-12-01T09:00:00.000Z', by: '佐藤', decisionId: 'k-1' }, PROJECTS);
+    expect(name > readdirSync(join(skew, '.coheads', 'events')).sort()[0]).toBe(true);
+    const fresh = await member('田中', skew);
+    await fresh.sync();
+    expect(await approvedStatus(fresh.db, 'k-1')).toBe('approved');
+    for (const m of [s, t, fresh]) await m.db.close();
+  });
+
+  test('older files with the approval before its candidate still approve on replay', async () => {
+    writeEvent(skew, { v: 1, type: 'approved', at: '2026-12-02T08:00:00.000Z', by: '佐藤', decisionId: 'k-2' });
+    writeEvent(skew, cand('k-2', '2026-12-02T09:00:00.000Z', 110000));
+    const fresh = await member('田中', skew);
+    const r = await fresh.sync();
+    expect(r.refused).toEqual([]);
+    expect(await approvedStatus(fresh.db, 'k-2')).toBe('approved');
+    await fresh.db.close();
+  });
+
+  test('an approval that arrives before its later-named candidate applies when the candidate comes', async () => {
+    const m = await member('田中', skew);
+    await m.sync();
+    writeEvent(skew, { v: 1, type: 'approved', at: '2026-12-03T08:00:00.000Z', by: '佐藤', decisionId: 'k-3' });
+    const first = await m.sync();
+    expect(first.refused.map(x => x.reason)).toEqual(['waiting for candidate: k-3']);
+    writeEvent(skew, cand('k-3', '2026-12-03T09:00:00.000Z', 120000));
+    const second = await m.sync();
+    expect(second.refused).toEqual([]);
+    expect(await approvedStatus(m.db, 'k-3')).toBe('approved');
+    await m.db.close();
+  });
+});
 }
 
 describe('which version each member runs (#1)', () => {
