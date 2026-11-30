@@ -32,7 +32,7 @@ const install = (root: string, p: ReturnType<typeof paths>, body: string) => {
 test('backup copies the extension and the data, without the downloaded model', () => {
   const { p } = setup();
   const b = backup(p, 'before-update', new Date('2026-12-01T00:00:00Z'))!;
-  expect(b.name).toBe('20261201-000000-before-update');
+  expect(b.name).toBe('20261201-090000-before-update'); // Japan time
   expect(readFileSync(join(b.dir, 'extension/server/mcp.js'), 'utf8')).toBe('old');
   expect(readFileSync(join(b.dir, 'data/folder-1/ledger'), 'utf8')).toBe('v1');
   expect(existsSync(join(b.dir, 'data/models'))).toBe(false);
@@ -80,7 +80,7 @@ test('prune keeps the newest backups', () => {
   const { p } = setup();
   for (let h = 0; h < 7; h++) backup(p, 'before-update', new Date(Date.UTC(2026, 11, 1, h)), false);
   const gone = prune(p, 5);
-  expect(gone).toEqual(['20261201-010000-before-update', '20261201-000000-before-update']);
-  expect(listBackups(p).map((b) => b.name)[0]).toBe('20261201-060000-before-update');
+  expect(gone).toEqual(['20261201-100000-before-update', '20261201-090000-before-update']);
+  expect(listBackups(p).map((b) => b.name)[0]).toBe('20261201-150000-before-update');
   expect(listBackups(p)).toHaveLength(5);
 });
