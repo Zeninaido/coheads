@@ -11,9 +11,11 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.0",
+    "@huggingface/tokenizers": "0.2.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "0.8.3",
     "hono": "^4.13.22",
+    "onnxruntime-web": "1.30.0",
     "postgres": "^4.1.1",
     "unpdf": "2.2.3",
     "zod": "^4.6.7"

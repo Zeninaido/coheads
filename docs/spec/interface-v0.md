@@ -247,6 +247,23 @@ interface CandidateDraft {
 //   ファイルの頭：title、date、「残した人：<名前>（AI との会話から、<時刻> に残した）」、決定ではないことの一文。
 ```
 
+ひとことメモと、意味で探す（SC-37）：
+
+```ts
+// jot({ text, kind?: '思いつき'|'学び'|'資料の要点'|'メモ', project? })
+//   確認なしで、すぐ <資料フォルダ>/<案件>/<日付>-メモ-［種類］<一言>.md に書く（save_note と同じ形）。案件が1つなら project は省ける。
+// search_memory({ query, project? })
+//   メモと資料を、意味（ベクトル）と言葉の一致の両方で探し、順位を合わせて上位5件を返す。
+//   各件に old（旧い理由）と、その理由の今の決め事を付ける。旧いのは次のとき：
+//   - 現行でない金額を書いている（get_context の注釈と同じ規則）
+//   - 決め事と同じ件（意味が近い）で、その決め事より前の日付
+//   - 置き換えられた決め事のほうに、今の決め事より近い
+interface MemoryHit { docId: string; projectId: string; title: string; date: string; snippet: string;
+  old: string[]; current: { label: string; value: string; decidedOn: string }[] }
+// ベクトルは memory_vectors（doc_id, model, stamp, vec real[]）に持つ。モデルは手元で動く multilingual-e5-small（量子化）。
+// 初めて使うときに <保存場所>/models に取ってくる。取ってくるまでは言葉の一致だけで探し、そう伝える。
+```
+
 決定の理由（SC-30）：
 
 ```ts
