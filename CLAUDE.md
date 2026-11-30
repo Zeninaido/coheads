@@ -41,7 +41,12 @@ bun run version:check           # 版の番号がすべてのファイルでそ�
 bun run version:set 0.4.0       # 版を上げる（ルートの package.json が正本）
 bun run eval --dry              # L2 のケースとスイートの検査（費用なし）
 bun run eval --suite smoke      # L2 を回す（Claude Code のログインが要る。費用は利用枠から）
+bun run self:update             # 自分使い：マージ済みの main を Claude Desktop の拡張機能に入れる（前の版とデータを控える）
+bun run self:rollback           # 自分使い：一つ前の版に戻す（--data でデータも。先に Desktop を終了する）
+bun run self:status             # 自分使い：入っている版と控えの一覧
 ```
+
+自分使い（`~/project/coheads-self`、案件「Coheads開発」）で使うのはマージ済みの版だけ。`self:update` と `self:rollback` のあとは、Claude Desktop の 設定 → 拡張機能 で Coheads をオフ → オンにする。Coheads が動かなくても、開発はこのファイルと `docs/` だけで続けられる。
 
 ## 変更の流れ
 

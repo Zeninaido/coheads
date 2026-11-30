@@ -63,3 +63,12 @@ L2 と L3 の結果は、どちらも記録に残す。L3 は1回ずつなので
 - 仕様を変えたら `docs/spec-changes.md` に SC 番号で書く（何を変えたか、なぜ、何を見て、どこに反映したか）。
 - 型や公開の約束を変えたら `docs/spec/interface-v0.md` も直す。M3 で凍結する。
 - 仕様変更の記録は、Claude のプロジェクトの「仕様変更の記録」にも写す（記事のチャットが読むため）。
+
+## 自分使いの版の入れ替え
+
+開発者の Mac での自分使いには、マージ済みの main だけを入れる。
+
+- `bun run self:update`：main が origin/main と同じで作業中の変更がないことを確かめ、配布物を作り、いま入っている拡張機能とデータ（意味で探すモデルを除く）を `~/.coheads-self-backups/` に控えてから入れ替える。控えは新しい5つを残す。
+- `bun run self:rollback`：一つ前の版（最後の `self:update` の前）に戻す。戻す前の状態も控える。データまで戻すときは Claude Desktop を終了してから `--data` を付ける。
+- `bun run self:status`：入っている版（コミット）と控えの一覧。
+- 入れ替えたあとは、Claude Desktop の 設定 → 拡張機能 で Coheads をオフ → オンにする。
