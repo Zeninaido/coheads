@@ -34,6 +34,7 @@ const isApproverEvent = (ev: LedgerEvent): ev is ApproverEvent => ev.type === 'a
 const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'approver_added', 'approver_removed', 'version_used']);
 // A record this version cannot read (a newer Coheads wrote it). It is skipped, and noted so people are told to update.
 const NEWER = 'newer version: ';
+const WAITING = 'waiting for candidate: ';
 
 const dirs = (root: string) => ({ base: join(root, '.coheads'), events: join(root, '.coheads', 'events') });
 
@@ -111,6 +112,12 @@ async function applyApproverChange(db: Db, root: string, ev: ApproverEvent, proj
 async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: string[]): Promise<string | undefined> {
   if ((ev as { v?: number }).v !== 1 || !KNOWN_TYPES.has(ev.type)) return NEWER + String((ev as { type?: unknown }).type);
   const at = new Date(ev.at);
+  if (ev.type === 'approved' || ev.type === 'rejected') {
+    // Its candidate has not arrived yet (a member's clock was ahead, or the file is still syncing). Kept as waiting:
+    // when the candidate's file comes in, everything is replayed and this one applies after it.
+    const [d] = await db.query('select 1 from decisions where id = $1', [ev.decisionId]);
+    if (!d) return WAITING + ev.decisionId;
+  }
   if (ev.type === 'proposed') {
     if (!projectIds.includes(ev.projectId)) return `unknown project ${ev.projectId}`;
     await propose(db, { id: ev.decisionId, at, trusted: true, projectId: ev.projectId, topicKey: ev.topicKey, label: ev.label,
@@ -150,17 +157,27 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
   // Records skipped as "newer" that this version can now read: replay so they take effect.
   const nowKnown = (await db.query<{ note: string }>(`select note from shared_events_applied where note like $1`, [NEWER + '%']))
     .some(r => KNOWN_TYPES.has(r.note.slice(NEWER.length)));
-  if (!isPrefix || nowKnown) {
+  const parse = (ns: string[]) => {
+    const out: [string, LedgerEvent][] = [];
+    for (const n of ns) {
+      try { out.push([n, JSON.parse(readFileSync(join(dirs(root).events, n), 'utf8'))]); } catch { /* half-synced file: try next time */ break; }
+    }
+    return out;
+  };
+  let replay = !isPrefix || nowKnown;
+  let events = replay ? [] : parse(names.slice(applied.length));
+  if (!replay) {
+    // An approval waiting for its candidate, and the candidate is among the new files (#61): replay so it applies.
+    const waiting = new Set((await db.query<{ note: string }>(`select note from shared_events_applied where note like $1`, [WAITING + '%']))
+      .map(r => r.note.slice(WAITING.length)));
+    replay = waiting.size > 0 && events.some(([, e]) => e.type === 'proposed' && waiting.has(e.decisionId));
+  }
+  if (replay) {
     // A late file landed before something already applied (or a file disappeared): replay from scratch.
     await db.exec(`delete from decision_events; delete from decisions; delete from shared_events_applied; delete from shared_approver_changes; delete from shared_versions;`);
-    applied.length = 0;
+    events = parse(names);
   }
-
-  const pending = names.slice(applied.length);
-  const events: [string, LedgerEvent][] = [];
-  for (const n of pending) {
-    try { events.push([n, JSON.parse(readFileSync(join(dirs(root).events, n), 'utf8'))]); } catch { /* half-synced file: try next time */ break; }
-  }
+  events = candidatesFirst(events);
   const people = new Set<string>([localUser, ...events.map(([, e]) => e.by)]);
   for (const pid of projectIds) {
     for (const who of people) await grant(db, { subject: { type: 'user', id: who }, relation: 'member', resource: { type: 'project', id: pid } });
@@ -177,6 +194,24 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
     await db.query('insert into shared_events_applied values ($1, $2, $3)', [n, !note, note ?? null]);
   }
   return { applied: events.length, refused };
+}
+
+/**
+ * File names follow each writer's clock, so an approval can sort before its candidate when clocks differ (#61).
+ * Moves such an approval or rejection to just after its candidate; everything else keeps the time order.
+ */
+export function candidatesFirst<T extends [string, LedgerEvent]>(events: T[]): T[] {
+  const proposedAt = new Map<string, number>();
+  events.forEach(([, e], i) => { if (e.type === 'proposed' && !proposedAt.has(e.decisionId)) proposedAt.set(e.decisionId, i); });
+  const after = new Map<number, T[]>();
+  const out: T[] = [];
+  events.forEach((item, i) => {
+    const e = item[1];
+    const j = e.type === 'approved' || e.type === 'rejected' ? proposedAt.get(e.decisionId) : undefined;
+    if (j !== undefined && j > i) { after.set(j, [...(after.get(j) ?? []), item]); return; }
+    out.push(item, ...(after.get(i) ?? []));
+  });
+  return out;
 }
 
 /** Compare "0.4.1" and "0.10.0" as versions: negative, zero or positive. */
@@ -231,6 +266,13 @@ export const NEWER_VERSION_CAUTION = 'チームの誰かが新しい版を使っ
  */
 export async function recordAndApply(db: Db, root: string, ev: LedgerEvent, projectIds: string[]) {
   await ensureTables(db);
+  if (ev.type === 'approved' || ev.type === 'rejected') {
+    // Never write an approval earlier than its candidate (this clock may be behind the proposer's, #61):
+    // the file name, and so the replay order, then puts it after the candidate on every machine.
+    const [d] = await db.query<{ recorded_at: string | Date }>('select recorded_at from decisions where id = $1', [ev.decisionId]);
+    const floor = d ? new Date(d.recorded_at).getTime() + 1 : 0;
+    if (new Date(ev.at).getTime() < floor) ev = { ...ev, at: new Date(floor).toISOString() };
+  }
   const note = await applyOne(db, root, ev, projectIds);
   if (note) throw new Error(note);
   const name = writeEvent(root, ev);
