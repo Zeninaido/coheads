@@ -39,7 +39,7 @@ afterAll(() => { child?.kill(); });
 
 describe('approval page', () => {
   test('every tab opens, and none names the product, the ledger or a tool (except the browser tab title and the extension list)', async () => {
-    for (const path of ['/', '/team', '/copy', '/log', '/update', '/data', '/copy?project=A社']) {
+    for (const path of ['/', '/current', '/team', '/copy', '/log', '/update', '/data', '/copy?project=A社']) {
       const html = await get(path);
       expect(html).toContain('<nav>');
       expect(visible(html)).not.toMatch(/Coheads|台帳|get_context|propose_decision|team\.json|hook/);
@@ -121,9 +121,15 @@ describe('approval page', () => {
     expect(page).toContain('<td>鈴木</td>');
   });
 
+  test('the current-decisions tab lists what applies now; ending a missing decision says so (#10)', async () => {
+    expect(await get('/current')).toContain('<h1>現行の決定</h1>');
+    const r = await post('/expire', { id: 'no-such', date: '2026-12-31' });
+    expect(await r.text()).toContain('その決定は見つかりませんでした。');
+  });
+
   test('a record from a newer version shows an update notice on the page and in what reaches the AI', async () => {
     const file = join(root, '.coheads', 'events', '2026-11-20T00-00-00-000Z-future01.json');
-    writeFileSync(file, JSON.stringify({ v: 1, type: 'expired', at: '2026-11-20T00:00:00.000Z', by: '佐藤', decisionId: 'x' }));
+    writeFileSync(file, JSON.stringify({ v: 1, type: 'archived', at: '2026-11-20T00:00:00.000Z', by: '佐藤', decisionId: 'x' }));
     expect(await get('/')).toContain('チームの誰かが新しい版を使っています');
     const hook = await (await fetch(base + '/hook/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'A社に送る見積のメールを書いて' }) })).json() as any;
     expect(hook.hookSpecificOutput.additionalContext).toContain('拡張機能を更新するよう');

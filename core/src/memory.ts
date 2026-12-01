@@ -79,7 +79,7 @@ const OVERLAP_SAME_TOPIC = 0.5;
 
 const decisionText = (d: Decision) => `${d.label}：${formatValue(d.value)}`;
 const decidedOn = (d: Decision) => d.validFrom ?? day(d.approvedAt);
-const effective = (d: Decision) => !!d.approvedAt && (d.status === 'approved' || (d.status === 'retired' && d.retiredReason === 'superseded'));
+const effective = (d: Decision) => !!d.approvedAt && (d.status === 'approved' || d.status === 'retired');
 const isCurrent = (d: Decision, asOf: string) => effective(d) && (!d.validFrom || d.validFrom <= asOf) && (!d.validTo || d.validTo > asOf);
 
 export async function searchMemory(
@@ -149,6 +149,14 @@ export async function searchMemory(
         cited.add(d);
       }
     }
+    // Ended with nothing in its place (#10): a note on the same matter, written before the end, is old.
+    const topicsNow = new Set(current.map(d => d.topicKey));
+    for (const d of replaced) {
+      if (d.retiredReason !== 'expired' || topicsNow.has(d.topicKey) || !d.validTo || !date || date >= d.validTo) continue;
+      if (d.sources.some(s => s.uri === `doc:${r.id}` || s.uri === r.id) || sim(r, d) >= same) {
+        old.push(`この${r.id.includes('-メモ-') ? 'メモ' : '資料'}にある「${decisionText(d)}」は、${mmdd(d.validTo)}で終わった（置き換える決め事はなく、今はこの決め事はない）`);
+      }
+    }
     return {
       docId: `doc:${r.id}`, projectId: r.project_id, title: r.title, date,
       snippet: r.body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\s+/g, ' ').trim().slice(0, 160),
@@ -166,6 +174,6 @@ export function renderMemory(m: MemoryResult): string {
     lines.push('', `- ${h.old.length ? '［旧い］' : ''}${h.title}（${h.date}、案件 ${h.projectId}、ID ${h.docId}）`, `  抜粋：${h.snippet}`);
     for (const o of h.old) lines.push(`  ※ 旧い：${o}`);
   }
-  if (m.hits.some(h => h.old.length)) lines.push('', '［旧い］が付いたものは、今の決め事として使わない。現行は ※ の決め事。');
+  if (m.hits.some(h => h.old.length)) lines.push('', '［旧い］が付いたものは、今の決め事として使わない。現行は ※ の決め事（終わって今はないものは、そう書いてある）。');
   return lines.join('\n');
 }

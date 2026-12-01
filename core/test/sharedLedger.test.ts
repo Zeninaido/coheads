@@ -8,6 +8,7 @@ import { buildContextPack } from '../src/contextPack';
 import { FolderAdapter } from '../src/adapters/folder';
 import { grant } from '../src/permissions';
 import { newerRecordCount, recordAndApply, syncSharedLedger, teamState, writeEvent } from '../src/sharedLedger';
+import { renderCopyText } from '../src/renderers/copyText';
 
 if (process.env.SB_ENGINE === 'postgres') test.skip('shared ledger runs on PGLite only (two local stores)', () => {});
 else {
@@ -179,12 +180,12 @@ describe('approvers set on the approval page (recorded as events)', () => {
 
   test('a record from a newer version is skipped and counted; everything else still applies', async () => {
     writeFileSync(join(team, '.coheads', 'events', '2026-12-05T00-00-00-000Z-future01.json'),
-      JSON.stringify({ v: 1, type: 'expired', at: '2026-12-05T00:00:00.000Z', by: '佐藤', decisionId: 't-2' }));
+      JSON.stringify({ v: 1, type: 'archived', at: '2026-12-05T00:00:00.000Z', by: '佐藤', decisionId: 't-2' }));
     await recordAndApply(a.db, team, { v: 1, type: 'proposed', at: '2026-12-06T00:00:00.000Z', by: '佐藤', decisionId: 't-3',
       projectId: 'A社', topicKey: 'topic.memo', label: 'メモ', value: { type: 'text', text: '新しい版のあとの候補' }, sources: [] }, PROJECTS);
     expect(await newerRecordCount(a.db)).toBe(0);
     const r = await b.sync();
-    expect(r.refused.map(x => x.reason)).toEqual(['newer version: expired']);
+    expect(r.refused.map(x => x.reason)).toEqual(['newer version: archived']);
     expect(await newerRecordCount(b.db)).toBe(1);
     const [{ n }] = await b.db.query<{ n: number }>(`select count(*)::int as n from decisions where id = 't-3'`);
     expect(n).toBe(1);
@@ -231,6 +232,48 @@ describe('clocks that disagree (#61)', () => {
     expect(second.refused).toEqual([]);
     expect(await approvedStatus(m.db, 'k-3')).toBe('approved');
     await m.db.close();
+  });
+});
+describe('ending a decision with nothing in its place (#10)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coheads-end-'));
+  const rule = (id: string, at: string) => ({ v: 1 as const, type: 'proposed' as const, at, by: '鈴木', decisionId: id,
+    projectId: 'A社', topicKey: 'campaign.price', label: 'キャンペーン価格', value: money(90000), validFrom: '2026-12-01', sources: [] });
+  const pack = (db: Db, folder: FolderAdapter, asOf: string) =>
+    buildContextPack(db, [folder], { userId: '鈴木', query: 'A社のキャンペーン価格とこれまでの経緯', destination: dest, asOf });
+
+  test('an approver ends it; it applies until the day before, then shows as ended with no replacement, on every machine', async () => {
+    mkdirSync(join(dir, 'A社'));
+    const a = await member('鈴木', dir), b = await member('佐藤', dir);
+    await a.sync();
+    await recordAndApply(a.db, dir, rule('c-1', '2026-12-01T01:00:00.000Z'), PROJECTS);
+    await recordAndApply(a.db, dir, { v: 1, type: 'approved', at: '2026-12-01T02:00:00.000Z', by: '鈴木', decisionId: 'c-1' }, PROJECTS);
+    await expect(recordAndApply(a.db, dir, { v: 1, type: 'expired', at: '2026-12-02T00:00:00.000Z', by: '鈴木', decisionId: 'c-1', validTo: '2026-11-30' }, PROJECTS)).rejects.toThrow('after the start');
+    await recordAndApply(a.db, dir, { v: 1, type: 'expired', at: '2026-12-02T00:00:00.000Z', by: '鈴木', decisionId: 'c-1', validTo: '2026-12-20' }, PROJECTS);
+    await b.sync();
+    for (const m of [a, b]) {
+      expect((await pack(m.db, m.folder, '2026-12-19')).current.map(d => d.id)).toEqual(['c-1']);
+      const after = await pack(m.db, m.folder, '2026-12-20');
+      expect(after.current).toEqual([]);
+      expect(after.previous.map(d => [d.id, d.retiredReason])).toEqual([['c-1', 'expired']]);
+      const text = renderCopyText(after);
+      expect(text).toContain('- キャンペーン価格：月額90,000円（税別）／2026-12-20に失効（置き換える決定はない。この件の現行の決定はない）');
+      expect(text).toContain('（2026-12-20で終了。置き換える決定はない）');
+    }
+    // Only approved decisions can be ended, and only once.
+    await expect(recordAndApply(a.db, dir, { v: 1, type: 'expired', at: '2026-12-03T00:00:00.000Z', by: '鈴木', decisionId: 'c-1', validTo: '2026-12-25' }, PROJECTS)).rejects.toThrow('only approved');
+    for (const m of [a, b]) await m.db.close();
+  });
+
+  test('an end recorded before its approval (clocks, sync) still applies after it on replay', async () => {
+    writeEvent(dir, rule('c-2', '2026-12-05T01:00:00.000Z'));
+    writeEvent(dir, { v: 1, type: 'expired', at: '2026-12-05T01:30:00.000Z', by: '鈴木', decisionId: 'c-2', validTo: '2026-12-31' });
+    writeEvent(dir, { v: 1, type: 'approved', at: '2026-12-05T02:00:00.000Z', by: '鈴木', decisionId: 'c-2' });
+    const fresh = await member('田中', dir);
+    const r = await fresh.sync();
+    expect(r.refused).toEqual([]);
+    const [d] = await fresh.db.query<{ status: string; retired_reason: string }>(`select status, retired_reason from decisions where id = 'c-2'`);
+    expect(d).toEqual({ status: 'retired', retired_reason: 'expired' });
+    await fresh.db.close();
   });
 });
 }

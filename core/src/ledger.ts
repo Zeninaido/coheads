@@ -127,6 +127,23 @@ export async function reject(db: Db, decisionId: string, approverId: string, not
   });
 }
 
+/**
+ * End an approved decision without a new one in its place (a limited-time price ends, a rule is dropped: O-01, #10).
+ * It applies until `endDate` (exclusive, like valid_to after a replacement) and is then shown as ended. Approvers only.
+ */
+export async function expire(db: Db, decisionId: string, approverId: string, endDate: ISODate, note?: string, at: Date = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) throw new Error('end date must be YYYY-MM-DD');
+  return db.tx(async tx => {
+    const [d] = await tx.query('select project_id, status, valid_from::text as valid_from from decisions where id = $1 for update', [decisionId]);
+    if (!d || d.status !== 'approved') throw new Error('only approved decisions can be ended');
+    if (!(await can(tx, approverId, 'approver', d.project_id))) throw new Error('forbidden: not an approver of the project');
+    if (d.valid_from && endDate <= d.valid_from) throw new Error('the end date must be after the start date');
+    await tx.query(`update decisions set status = 'retired', retired_reason = 'expired', valid_to = $2::date where id = $1`, [decisionId, endDate]);
+    await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'expired',$4)`,
+      [decisionId, at.toISOString(), json({ type: 'user', id: approverId }), note ?? null]);
+  });
+}
+
 export async function decisionsFor(db: Db, projectId: string): Promise<Decision[]> {
   const rows = await db.query(`select ${DECISION_COLS} from decisions where project_id = $1 order by recorded_at`, [projectId]);
   return rows.map(rowToDecision);
@@ -137,7 +154,7 @@ export async function valueAsOf(db: Db, projectId: string, topicKey: string, dat
   const [row] = await db.query(
     `select ${DECISION_COLS} from decisions
      where project_id = $1 and topic_key = $2 and approved_at is not null
-       and (status = 'approved' or (status = 'retired' and retired_reason = 'superseded'))
+       and (status = 'approved' or (status = 'retired' and retired_reason in ('superseded', 'expired')))
        and valid_from <= $3::date and (valid_to is null or valid_to > $3::date)
      order by valid_from desc limit 1`,
     [projectId, topicKey, date],

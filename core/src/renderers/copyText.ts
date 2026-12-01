@@ -38,7 +38,7 @@ export function renderCopyText(p: ContextPack): string {
   }
   if (p.previous.length) {
     lines.push('', '■ 失効した旧決定');
-    for (const d of p.previous) lines.push(`- ${d.label}：${v(d)}／${d.validTo}に失効`);
+    for (const d of p.previous) lines.push(`- ${d.label}：${v(d)}／${d.validTo}に失効${d.retiredReason === 'expired' ? '（置き換える決定はない。この件の現行の決定はない）' : ''}`);
   }
   if (p.open.length) {
     lines.push('', '■ 未確定');

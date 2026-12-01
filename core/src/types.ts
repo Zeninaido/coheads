@@ -94,6 +94,8 @@ export interface DecisionView {
   approvedAt?: ISODateTime;
   sources: SourceRef[];
   reason?: DecisionReason;
+  /** Why it no longer applies: replaced by a newer decision, or ended with nothing in its place (#10). */
+  retiredReason?: 'superseded' | 'expired';
 }
 
 export interface Annotation {

@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from './db';
-import { approve, propose, reject } from './ledger';
+import { approve, expire, propose, reject } from './ledger';
 import { grant } from './permissions';
 import type { Classification, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
 
@@ -25,13 +25,14 @@ export type LedgerEvent =
       reason?: DecisionReason }
   | { v: 1; type: 'approved'; at: string; by: string; decisionId: string }
   | { v: 1; type: 'rejected'; at: string; by: string; decisionId: string; note?: string }
+  | { v: 1; type: 'expired'; at: string; by: string; decisionId: string; validTo: string; note?: string } // ended, no replacement (#10)
   | { v: 1; type: 'approver_added' | 'approver_removed'; at: string; by: string; name: string }
   // Which version each member runs, written once per member and version, so members on an older one are told (#1).
   | { v: 1; type: 'version_used'; at: string; by: string; version: string };
 
 export type ApproverEvent = Extract<LedgerEvent, { name: string }>;
 const isApproverEvent = (ev: LedgerEvent): ev is ApproverEvent => ev.type === 'approver_added' || ev.type === 'approver_removed';
-const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'approver_added', 'approver_removed', 'version_used']);
+const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'approver_added', 'approver_removed', 'version_used']);
 // A record this version cannot read (a newer Coheads wrote it). It is skipped, and noted so people are told to update.
 const NEWER = 'newer version: ';
 const WAITING = 'waiting for candidate: ';
@@ -112,6 +113,11 @@ async function applyApproverChange(db: Db, root: string, ev: ApproverEvent, proj
 async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: string[]): Promise<string | undefined> {
   if ((ev as { v?: number }).v !== 1 || !KNOWN_TYPES.has(ev.type)) return NEWER + String((ev as { type?: unknown }).type);
   const at = new Date(ev.at);
+  if (ev.type === 'expired') {
+    // Its approval has not arrived yet (clocks, sync): wait for it like an approval waits for its candidate.
+    const [d] = await db.query<{ status: string }>('select status from decisions where id = $1', [ev.decisionId]);
+    if (!d || d.status === 'candidate') return WAITING + ev.decisionId;
+  }
   if (ev.type === 'approved' || ev.type === 'rejected') {
     // Its candidate has not arrived yet (a member's clock was ahead, or the file is still syncing). Kept as waiting:
     // when the candidate's file comes in, everything is replayed and this one applies after it.
@@ -127,6 +133,8 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     await approve(db, ev.decisionId, ev.by, at);
   } else if (ev.type === 'rejected') {
     await reject(db, ev.decisionId, ev.by, ev.note, at);
+  } else if (ev.type === 'expired') {
+    await expire(db, ev.decisionId, ev.by, String(ev.validTo ?? ''), ev.note, at);
   } else if (isApproverEvent(ev)) {
     return applyApproverChange(db, root, ev, projectIds);
   } else if (ev.type === 'version_used') {
@@ -170,7 +178,7 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
     // An approval waiting for its candidate, and the candidate is among the new files (#61): replay so it applies.
     const waiting = new Set((await db.query<{ note: string }>(`select note from shared_events_applied where note like $1`, [WAITING + '%']))
       .map(r => r.note.slice(WAITING.length)));
-    replay = waiting.size > 0 && events.some(([, e]) => e.type === 'proposed' && waiting.has(e.decisionId));
+    replay = waiting.size > 0 && events.some(([, e]) => (e.type === 'proposed' || e.type === 'approved') && waiting.has(e.decisionId));
   }
   if (replay) {
     // A late file landed before something already applied (or a file disappeared): replay from scratch.
@@ -201,15 +209,22 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
  * Moves such an approval or rejection to just after its candidate; everything else keeps the time order.
  */
 export function candidatesFirst<T extends [string, LedgerEvent]>(events: T[]): T[] {
-  const proposedAt = new Map<string, number>();
-  events.forEach(([, e], i) => { if (e.type === 'proposed' && !proposedAt.has(e.decisionId)) proposedAt.set(e.decisionId, i); });
+  // What each event needs first: an approval or rejection its candidate, an end its approval.
+  const firstOf = (type: string) => {
+    const m = new Map<string, number>();
+    events.forEach(([, e], i) => { if (e.type === type && !m.has(e.decisionId)) m.set(e.decisionId, i); });
+    return m;
+  };
+  const proposedAt = firstOf('proposed'), approvedAt = firstOf('approved');
+  const need = (e: LedgerEvent) => e.type === 'approved' || e.type === 'rejected' ? proposedAt.get(e.decisionId)
+    : e.type === 'expired' ? approvedAt.get(e.decisionId) : undefined;
   const after = new Map<number, T[]>();
   const out: T[] = [];
+  const place = (item: T) => { out.push(item); for (const x of after.get(events.indexOf(item)) ?? []) place(x); };
   events.forEach((item, i) => {
-    const e = item[1];
-    const j = e.type === 'approved' || e.type === 'rejected' ? proposedAt.get(e.decisionId) : undefined;
+    const j = need(item[1]);
     if (j !== undefined && j > i) { after.set(j, [...(after.get(j) ?? []), item]); return; }
-    out.push(item, ...(after.get(i) ?? []));
+    place(item);
   });
   return out;
 }
@@ -266,10 +281,10 @@ export const NEWER_VERSION_CAUTION = 'チームの誰かが新しい版を使っ
  */
 export async function recordAndApply(db: Db, root: string, ev: LedgerEvent, projectIds: string[]) {
   await ensureTables(db);
-  if (ev.type === 'approved' || ev.type === 'rejected') {
+  if (ev.type === 'approved' || ev.type === 'rejected' || ev.type === 'expired') {
     // Never write an approval earlier than its candidate (this clock may be behind the proposer's, #61):
     // the file name, and so the replay order, then puts it after the candidate on every machine.
-    const [d] = await db.query<{ recorded_at: string | Date }>('select recorded_at from decisions where id = $1', [ev.decisionId]);
+    const [d] = await db.query<{ recorded_at: string | Date }>('select coalesce(approved_at, recorded_at) as recorded_at from decisions where id = $1', [ev.decisionId]);
     const floor = d ? new Date(d.recorded_at).getTime() + 1 : 0;
     if (new Date(ev.at).getTime() < floor) ev = { ...ev, at: new Date(floor).toISOString() };
   }

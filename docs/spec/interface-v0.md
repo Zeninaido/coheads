@@ -191,6 +191,8 @@ interface DecisionView {
   validTo?: ISODate;
   approvedAt?: ISODateTime;
   sources: SourceRef[];
+  reason?: DecisionReason;                 // SC-30
+  retiredReason?: 'superseded' | 'expired'; // SC-39。expired は置き換えなしで終わらせたもの
 }
 
 interface AnnotatedDocument {
@@ -274,6 +276,15 @@ interface DecisionReason {
 }
 // Decision と DecisionView に reason?: DecisionReason。共有フォルダの proposed の記録にも reason（任意、v は 1 のまま）。
 // propose_decision に reason（任意）。project は案件ID・案件名・別名のどれでもよい。
+```
+
+置き換えなしで終わらせる（SC-39、O-01、#10）：
+
+```ts
+// 台帳：expire(decisionId, approverId, endDate, note?)。承認する人だけ。承認済みの決定を status 'retired'、
+// retiredReason 'expired'、validTo = endDate（この日から無効）にする。decision_events に 'expired'。
+// 共有フォルダの記録：{ v: 1, type: 'expired', at, by, decisionId, validTo, note? }。v は 1 のまま（前の版は「新しい版の記録」として数え、更新を促す）。
+// Context Pack：同じ件に現行の決定がなければ previous に入る（retiredReason 'expired'）。
 ```
 
 これまでの経緯（SC-29）：
