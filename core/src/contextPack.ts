@@ -182,13 +182,19 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   // 5. No approved amount yet for a topic (price, maintenance fee, ...): say so when documents disagree about it (#9).
   const hasCurrentMoney = current.some(d => d.value.type === 'money');
   const approvedTopics = new Set(current.filter(d => d.value.type === 'money').map(d => moneyTopicOf(d.label)));
-  const found = await findMoneyConflicts(db, project.id, ceiling, aliases, approvedTopics);
+  // A project where the team has never approved anything may not be about clients at all (articles, notes) and its
+  // amounts and dates may be examples. There, disagreements are mentioned only when the request is about amounts
+  // (or dates); a team's first day with client documents still gets them when it asks for a quote (#80).
+  const everApproved = all.some(d => !!d.approvedAt);
+  const showMoney = everApproved || ASKS_MONEY.test(req.query);
+  const showDates = everApproved || ASKS_DATE.test(req.query);
+  const found = showMoney ? await findMoneyConflicts(db, project.id, ceiling, aliases, approvedTopics) : [];
   // A money candidate on that topic is already waiting for approval: point to it instead of offering another draft.
   const pendingFor = (c: MoneyConflict) => candidates.find(d => d.value.type === 'money' && moneyTopicOf(d.label) === c.topic);
   const conflicts = found.map(c => (pendingFor(c) ? { ...c, draft: undefined } : c));
   // Deadlines (納期・稼働日) the documents disagree about, while the team has recorded none for that topic (#9).
   const datedTopics = new Set(current.map(d => dateTopicOf(d.label)).filter(t => t !== undefined));
-  const dateConflicts = await findDateConflicts(db, project.id, ceiling, datedTopics);
+  const dateConflicts = showDates ? await findDateConflicts(db, project.id, ceiling, datedTopics) : [];
   const pendingDate = (c: DateConflict) => candidates.find(d => dateTopicOf(d.label) === c.topic);
   // 5b. An approved amount exists, and a newer document says another amount was decided (SC-23, S20).
   const docCandidates = hasCurrentMoney ? await findDocCandidates(db, project.id, ceiling, aliases, all, current) : [];
@@ -338,6 +344,10 @@ function conflictCaution(c: MoneyConflict, pending?: Decision): string {
     : `金額が決まったら、承認待ちの候補として記録するかを利用者に聞く${c.draft ? '（上の「候補の下書き」をそのまま使える）' : ''}。`;
   return head + act + record;
 }
+
+// Requests about amounts or about dates (#80). Words only: a request that names neither does not need the disagreement.
+const ASKS_MONEY = /見積|価格|料金|金額|費用|値段|単価|月額|年額|請求|いくら|円|値上げ|値下げ|予算|コスト/;
+const ASKS_DATE = /納期|納品|納入|稼働|日程|スケジュール|いつ|時期|期限|締め切り|締切|リリース|開始日/;
 
 /**
  * What the AI should do about disagreeing deadlines (#9). Same as amounts: a newest statement that says it was agreed
