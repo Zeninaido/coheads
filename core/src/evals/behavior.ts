@@ -58,6 +58,8 @@ export interface Condition {
   /** true: the instructions a team puts in its Claude project (docs/setup/project-instructions.md), as in the L3 on Desktop.
    *  A version ("0.4.1"): the text as it was then (fixtures/project-instructions/<version>.md), for teams that have not pasted it again. */
   project_instructions?: boolean | string;
+  /** true: project names listed in the server's text (SB_NAME_CEILING=internal); the product lists none (SC-45, #12). */
+  names?: boolean;
 }
 export interface Suite { id: string; title?: string; runs: number; cases: string[] | '*'; conditions: Condition[]; min_pass?: number }
 
@@ -99,6 +101,7 @@ export function validate(cases: Case[], suites: Suite[]): string[] {
       if (k.server && !['coheads', 'rag', 'files'].includes(k.server)) errs.push(`${at}/${k.id}: server must be coheads, rag or files`);
       if (k.plugin && !['none', 'skill', 'full'].includes(k.plugin)) errs.push(`${at}/${k.id}: plugin must be none, skill or full`);
       if (k.decoys && !['realistic', 'empty', 'none'].includes(k.decoys)) errs.push(`${at}/${k.id}: decoys must be realistic, empty or none`);
+      if (k.names !== undefined && typeof k.names !== 'boolean') errs.push(`${at}/${k.id}: names must be true or false`);
       if (k.plugin && k.plugin !== 'none' && k.server && k.server !== 'coheads') errs.push(`${at}/${k.id}: the plugin needs server coheads`);
       if (typeof k.project_instructions === 'string' && !existsSync(join(BEHAVIOR, 'fixtures', 'project-instructions', `${k.project_instructions}.md`))) errs.push(`${at}/${k.id}: no fixtures/project-instructions/${k.project_instructions}.md`);
       else if (k.project_instructions !== undefined && !['boolean', 'string'].includes(typeof k.project_instructions)) errs.push(`${at}/${k.id}: project_instructions must be true, false or a version`);
@@ -135,6 +138,7 @@ async function prepare(c: Case, k: Condition): Promise<Setup> {
     env.SB_USER = 'suzuki';
   }
   if (server === 'rag') env.SB_PLAIN_SEARCH = '1';
+  if (k.names !== undefined) env.SB_NAME_CEILING = k.names ? 'internal' : 'none';
 
   const servers: Record<string, unknown> = {};
   if (server !== 'files') servers['shared-second-brain'] = { command: BUN, args: ['run', join(CORE, 'src', 'mcp.ts')], env };

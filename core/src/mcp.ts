@@ -37,8 +37,10 @@ const USER = MODE === 'folder' ? LOCAL_USER : DEMO_USER;
 const DESTINATION = { id: process.env.SB_DESTINATION ?? 'claude-desktop', ceiling: (process.env.SB_CEILING ?? 'confidential') as Classification };
 
 // Project names (and aliases) go into the tool description so a request that says "エー社" is matched to this tool
-// rather than to mail or drive search. Confidential projects are never named here (SB_NAME_CEILING, default internal).
-const NAME_CEILING = process.env.SB_NAME_CEILING ?? 'internal';
+// rather than to mail or drive search. Off by default (SC-45): in L2 the AI called get_context first just as often
+// without the names, and names in a tool definition reach the AI vendor on every request. SB_NAME_CEILING=internal
+// lists internal and public projects again; confidential ones are never named.
+const NAME_CEILING = process.env.SB_NAME_CEILING ?? 'none';
 // Infer the project from document search when the request names none (on by default for a personal folder).
 // Comparison only (SB_PLAIN_SEARCH=1): behave like a plain document search (RAG) with no ledger, no annotations
 // and no cautions, so trials can isolate what the ledger adds. Never used in the product.

@@ -1,0 +1,16 @@
+id: names
+title: 案件名をサーバーの説明に載せるか（SC-09、#12）
+runs: 3
+min_pass: 1
+cases: [quote-by-contact, price-question, proposal-by-alias, mail-alias-contact, agenda-no-project, general-question]
+conditions:
+  - id: names
+    description: 案件名を載せる（0.5.0 までの既定）。拡張機能だけ。おとりあり
+    plugin: none
+    decoys: realistic
+    names: true
+  - id: no-names
+    description: 案件名を載せない（SC-45 からの既定）。拡張機能だけ。おとりあり
+    plugin: none
+    decoys: realistic
+    names: false
