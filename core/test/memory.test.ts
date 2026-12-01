@@ -16,7 +16,7 @@ import type { Embedder } from '../src/embed';
 const IDEAS = [['ChatGPT', 'OpenAI', 'タブ'], ['価格', '金額', '円', '見積'], ['散歩', '色', '画面'], ['評価', '検証', 'L2', '3回']];
 let embedCalls = 0;
 const fake: Embedder = {
-  id: 'fake', sameTopic: 0.8,
+  id: 'fake', sameTopic: 0.8, sameTopicCentered: 0.5,
   embed: async texts => texts.map(t => { embedCalls++; return Float32Array.from(IDEAS.map(ws => ws.filter(w => t.includes(w)).length)); }),
 };
 
@@ -131,5 +131,42 @@ describe('置き換えなしで終わった決め事（#10）', () => {
     const hit = (await search('L2 の評価は何回？')).hits.find(h => h.title.includes('評価の回数'))!;
     expect(hit.old).toEqual(['このメモにある「評価の回数：L2 の評価は3回ずつ」は、12/1で終わった（置き換える決め事はなく、今はこの決め事はない）']);
     expect(hit.current).toEqual([]);
+  });
+});
+
+describe('同じ分野のメモと決め事（#72）', () => {
+  // Everything in this project shares the field (the constant 12), so plain similarity is high for every pair (0.8 and up).
+  const IDEAS2 = [['会場', '会議室'], ['定員', '名'], ['昼休み', '昼食'], ['講師'], ['予算', '万円'], ['アンケート'], ['資料'], ['懇親会']];
+  const field: Embedder = {
+    id: 'field', sameTopic: 0.8, sameTopicCentered: 0.15,
+    embed: async texts => texts.map(t => Float32Array.from([12, ...IDEAS2.map(ws => 3 * ws.filter(w => t.includes(w)).length)])),
+  };
+  const Q = '新人研修';
+  test('同じ件の後の決め事にだけ［旧い］が付く。同じ分野というだけの決め事は付かない', async () => {
+    const r2 = mkdtempSync(join(tmpdir(), 'coheads-field-'));
+    mkdirSync(join(r2, Q));
+    const memo = (name: string, text: string) => writeFileSync(join(r2, Q, `2026-12-05-メモ-${name}.md`), `---\ntitle: ［メモ］${text}\ndate: 2026-12-05\n---\n# ［メモ］${text}\n\n${text}\n`);
+    memo('会場', '会場は本社の会議室か、貸し会議室で迷っている');
+    memo('定員', '定員は40名くらいにしたい');
+    memo('昼休み', '去年の新人から、昼休みと昼食の時間が短いという声があった');
+    memo('予算', '費用は70万円に収めたい');
+    memo('アンケート', 'アンケートは紙で配る');
+    memo('資料', '資料は共有フォルダに置く');
+    memo('懇親会', '初日の夜に懇親会を入れたい');
+    await db.query(`insert into projects values ($1, 'local', $1, $2::text[], 'internal')`, [Q, []]);
+    await grant(db, { subject: { type: 'user', id: 'Hiroto' }, relation: 'approver', resource: { type: 'project', id: Q } });
+    await new FolderAdapter(db, r2, { [Q]: Q }, { prefixIds: true }).ingest();
+    for (const [label, t] of [['会場', '本社5階の大会議室'], ['定員', '1回30名まで'], ['講師', '先輩社員が担当する'], ['予算の上限', '総額80万円まで']]) {
+      const d = await propose(db, { projectId: Q, topicKey: `topic.${label}`, label, value: { type: 'text', text: t }, validFrom: '2026-12-10', sources: [], by });
+      await approve(db, d.id, 'Hiroto', new Date('2026-12-10T12:00:00+09:00'));
+    }
+    const marks = async (query: string) => {
+      const h = (await searchMemory(db, { query, projectIds: [Q], ceiling: 'internal', asOf: '2026-12-20' }, field)).hits.find(x => x.title.includes(query))!;
+      return h.current.map(c => c.label);
+    };
+    expect(await marks('会場は本社の会議室')).toEqual(['会場']);
+    expect(await marks('定員は40名')).toEqual(['定員']);
+    expect(await marks('費用は70万円')).toEqual(['予算の上限']);
+    expect(await marks('昼休みと昼食')).toEqual([]);
   });
 });

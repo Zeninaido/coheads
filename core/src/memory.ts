@@ -76,6 +76,14 @@ function overlap(a: string, b: string): number {
   return n / Math.min(A.size, B.size);
 }
 const OVERLAP_SAME_TOPIC = 0.5;
+/**
+ * In one project everything is about the same field, so every note looks close to every decision by meaning
+ * (0.85-0.89 with the model, #72). With enough in the project, a note and a decision are compared after taking away
+ * what the project's notes and decisions have in common (their average), and the bar is the embedder's
+ * sameTopicCentered. With fewer, there is no telling what is common, and the plain bar (sameTopic) is used.
+ */
+const MIN_POOL = 8;
+const centerOn = (v: ArrayLike<number>, mean: Float64Array) => Float64Array.from(mean, (m, k) => (v[k] ?? 0) - m);
 
 const decisionText = (d: Decision) => `${d.label}：${formatValue(d.value)}`;
 const decidedOn = (d: Decision) => d.validFrom ?? day(d.approvedAt);
@@ -120,13 +128,29 @@ export async function searchMemory(
     const v = await embedder.embed(all.map(decisionText), 'passage');
     all.forEach((d, i) => decisionVecs.set(d.id, v[i]));
   }
-  const sim = (r: Row, d: Decision) => embedder && vecs
-    ? cosine(vecs.get(r.id) ?? [], decisionVecs.get(d.id) ?? [])
-    : overlap(r.body_norm, normalize(decisionText(d), aliases));
-  const same = embedder ? embedder.sameTopic : OVERLAP_SAME_TOPIC;
+  // The project's average, when there is enough to take one.
+  const means = new Map<string, Float64Array>();
+  if (embedder && vecs) {
+    for (const [pid, ds] of byProject) {
+      const pool = [...rows.filter(r => r.project_id === pid).map(r => vecs!.get(r.id)), ...ds.filter(effective).map(d => decisionVecs.get(d.id))]
+        .filter((v): v is number[] | Float32Array => !!v && v.length > 0);
+      if (pool.length < MIN_POOL) continue;
+      const mean = new Float64Array(pool[0].length);
+      for (const v of pool) for (let k = 0; k < mean.length; k++) mean[k] += v[k] / pool.length;
+      means.set(pid, mean);
+    }
+  }
+  const sim = (r: Row, d: Decision) => {
+    if (!embedder || !vecs) return overlap(r.body_norm, normalize(decisionText(d), aliases));
+    const a = vecs.get(r.id) ?? [], b = decisionVecs.get(d.id) ?? [];
+    const mean = means.get(r.project_id);
+    return mean ? cosine(centerOn(a, mean), centerOn(b, mean)) : cosine(a, b);
+  };
+  const sameFor = (pid: string) => (!embedder ? OVERLAP_SAME_TOPIC : means.has(pid) ? embedder.sameTopicCentered : embedder.sameTopic);
 
   const hits = top.map((r): MemoryHit => {
     const ds = byProject.get(r.project_id) ?? [];
+    const same = sameFor(r.project_id);
     const current = ds.filter(d => isCurrent(d, asOf));
     const replaced = ds.filter(d => effective(d) && !isCurrent(d, asOf));
     const date = day(r.updated_at);
