@@ -87,6 +87,7 @@ const OVERLAP_SAME_TOPIC = 0.5;
  * sameTopicCentered. With fewer, there is no telling what is common, and the plain bar (sameTopic) is used.
  */
 const MIN_POOL = 8;
+const WORD_FLOOR = 0.1;
 const centerOn = (v: ArrayLike<number>, mean: Float64Array) => Float64Array.from(mean, (m, k) => (v[k] ?? 0) - m);
 
 const decisionText = (d: Decision) => `${d.label}：${formatValue(d.value)}`;
@@ -113,7 +114,10 @@ export async function searchMemory(
   const words = bigramScores(normalize(req.query, aliases), rows.map(r => r.body_norm));
   const rank = new Map<string, number>();
   const add = (order: number[]) => order.forEach((i, k) => rank.set(rows[i].id, (rank.get(rows[i].id) ?? 0) + 1 / (60 + k)));
-  add(rows.map((_, i) => i).filter(i => words[i] > 0).sort((a, b) => words[b] - words[a]));
+  // With the model, a word match counts only when it shares a real part of the question: a few shared characters
+  // (の会, 事の) are noise that would push the meaning match down (#13).
+  const floor = embedder ? Number(process.env.SB_WORD_FLOOR ?? WORD_FLOOR) : 0;
+  add(rows.map((_, i) => i).filter(i => words[i] > floor).sort((a, b) => words[b] - words[a]));
   let vecs: Map<string, number[]> | undefined;
   if (embedder) {
     vecs = await ensureVectors(db, rows, embedder);

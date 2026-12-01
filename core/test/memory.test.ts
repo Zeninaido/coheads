@@ -182,3 +182,19 @@ describe('メモの決まった行は、意味の近さに入れない（#76）'
     expect(p).not.toContain('承認');
   });
 });
+
+describe('言葉の一致が数文字だけのときは、意味の一致を押し下げない（#13）', () => {
+  test('質問と2文字だけ重なる資料より、言葉は違っても意味の近い資料を先に出す', async () => {
+    const Q = '研修';
+    mkdirSync(join(root, Q));
+    writeFileSync(join(root, Q, '2026-11-02-会場.md'), '---\ntitle: 会場\ndate: 2026-11-02\n---\n# 会場\n\n大会議室を使う。\n');
+    writeFileSync(join(root, Q, '2026-11-03-事務所.md'), '---\ntitle: 移転\ndate: 2026-11-03\n---\n# 移転\n\n事務所は駅前に移る。\n');
+    await db.query(`insert into projects values ($1, 'local', $1, $2::text[], 'internal')`, [Q, []]);
+    await new FolderAdapter(db, root, { [P]: P, [Q]: Q }, { prefixIds: true }).ingest();
+    const place: Embedder = { id: 'place', sameTopic: 0.8, sameTopicCentered: 0.5,
+      embed: async texts => texts.map(t => Float32Array.from([['場所', '会議室'], ['事務所', '駅前']].map(ws => ws.filter(w => t.includes(w)).length))) };
+    const top = async (e: Embedder | null) => (await searchMemory(db, { query: '研修の場所はどこ', projectIds: [Q], ceiling: 'internal', limit: 1 }, e)).hits[0]?.title;
+    expect(await top(place)).toBe('会場');
+    expect(await top(null)).toBe('移転'); // without the model, any shared words are all there is
+  });
+});
