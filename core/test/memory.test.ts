@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, reset, type Db } from '../src/db';
 import { FolderAdapter } from '../src/adapters/folder';
-import { approve, propose } from '../src/ledger';
+import { approve, expire, propose } from '../src/ledger';
 import { grant } from '../src/permissions';
 import { renderMemory, searchMemory } from '../src/memory';
 import type { Embedder } from '../src/embed';
@@ -119,4 +119,17 @@ describe('ひとことメモ（MCP）', () => {
       expect(s.content[0].text).toContain('［学び］ベクトル検索は WASM 版');
     } finally { await client.close(); }
   }, 60000);
+});
+
+describe('置き換えなしで終わった決め事（#10）', () => {
+  test('終わる前に書いた同じ件のメモには［旧い］と「終わった」が付く。今の決め事は付かない', async () => {
+    note('2026-11-25-メモ-評価.md', '2026-11-25', '［学び］評価の回数', 'L2 の評価は3回ずつ回す。');
+    await new FolderAdapter(db, root, { [P]: P }, { prefixIds: true }).ingest();
+    const d = await propose(db, { projectId: P, topicKey: 'eval.runs', label: '評価の回数', value: { type: 'text', text: 'L2 の評価は3回ずつ' }, validFrom: '2026-11-26', sources: [], by });
+    await approve(db, d.id, 'Hiroto', new Date('2026-11-26T12:00:00+09:00'));
+    await expire(db, d.id, 'Hiroto', '2026-12-01');
+    const hit = (await search('L2 の評価は何回？')).hits.find(h => h.title.includes('評価の回数'))!;
+    expect(hit.old).toEqual(['このメモにある「評価の回数：L2 の評価は3回ずつ」は、12/1で終わった（置き換える決め事はなく、今はこの決め事はない）']);
+    expect(hit.current).toEqual([]);
+  });
 });

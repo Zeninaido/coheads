@@ -10,7 +10,7 @@ import { buildContextPack, docCandidatesFor } from './contextPack';
 import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
-import { approve, propose, reject } from './ledger';
+import { approve, expire, localDate, propose, reject } from './ledger';
 import { renderCopyText, renderPasteText } from './renderers/copyText';
 import type { Classification } from './types';
 import { allowedProjectIds, can } from './permissions';
@@ -37,11 +37,15 @@ function friendly(e: unknown): string {
   if (m.includes('not an approver')) return 'できませんでした。承認や、承認する人の変更ができるのは、「承認する人」に載っている人だけです。';
   if (m.includes('empty name')) return '名前を入れてください。';
   if (m.includes('only candidates') || m.includes('cannot approve')) return 'その候補は、すでに承認または却下されています。';
+  if (m.includes('only approved decisions')) return 'その決定は、すでに終わっているか、置き換えられています。';
+  if (m.includes('end date must be after')) return '終わる日は、その決定が有効になった日より後にしてください。';
+  if (m.includes('end date must be')) return '終わる日を選んでください。';
   return `できませんでした：${m}`;
 }
 
 const TABS = [
   ['/', '承認待ち'],
+  ['/current', '現行の決定'],
   ['/team', '承認する人'],
   ['/copy', 'ほかの AI に貼る'],
   ['/log', 'AI に渡したもの'],
@@ -64,7 +68,7 @@ ul.cards{padding:0}ul.cards>li{list-style:none;border:1px solid #ddd;border-radi
 button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #2a6;background:#2a6;color:#fff;cursor:pointer}
 button.sub{background:#fff;color:#a33;border-color:#a33}button.danger{background:#a33;border-color:#a33}
 .msg{background:#eef7ee;padding:8px 12px;border-radius:6px}.warn{background:#fff6e5;padding:8px 12px;border-radius:6px}
-.note{color:#777;font-size:13px}input[type=text],select{font-size:14px;padding:5px 8px;border:1px solid #bbb;border-radius:6px}
+.note{color:#777;font-size:13px}input[type=text],input[type=date],select{font-size:14px;padding:5px 8px;border:1px solid #bbb;border-radius:6px}
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left;vertical-align:top}
 textarea{width:100%;height:320px;font-size:13px;font-family:ui-monospace,monospace;box-sizing:border-box}
 ol li,ul.plain li{margin:4px 0}
@@ -191,6 +195,48 @@ async function decide(user: string, id: string, action: string): Promise<string>
     } else if (action === 'approve') await approve(db, id, user, at);
     else await reject(db, id, user, undefined, at);
     return `「${d.label}」を${action === 'approve' ? '承認' : '却下'}しました。`;
+  });
+}
+
+// ---- 現行の決定（置き換えなしで終わらせる、#10、SC-39） ----
+
+async function currentView(user: string): Promise<string> {
+  const today = localDate(new Date());
+  const rows = await withStore(async db => {
+    const ids = await allowedProjectIds(db, user);
+    const ds = await db.query<any>(
+      `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.reason, p.name as project, d.project_id
+       from decisions d join projects p on p.id = d.project_id
+       where d.project_id = any($1::text[]) and d.approved_at is not null and d.status in ('approved', 'retired')
+       order by p.name, d.label`, [ids]);
+    const out = [];
+    for (const d of ds) out.push({ ...d, mine: await can(db, user, 'approver', d.project_id) });
+    return out;
+  });
+  const isNow = (r: any) => (!r.valid_from || r.valid_from <= today) && (!r.valid_to || r.valid_to > today);
+  const now = rows.filter(r => r.status === 'approved' && isNow(r));
+  const ending = rows.filter(r => r.retired_reason === 'expired' && isNow(r));
+  const ended = rows.filter(r => r.retired_reason === 'expired' && r.valid_to && r.valid_to <= today).sort((a, b) => b.valid_to.localeCompare(a.valid_to)).slice(0, 10);
+  const card = (r: any, extra: string) => `<li><div class="t">${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
+      <div class="m">${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `／理由：${esc(parse(r.reason).text)}` : ''}</div>${extra}</li>`;
+  const endForm = (r: any) => r.mine
+    ? `<form method="post" action="/expire" onsubmit="return confirm('「${esc(r.label)}」を、選んだ日で終わらせます。置き換える決定はなく、その日からこの件の現行の決定はなくなります。よろしいですか？')">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
+       この日から無効にする：<input type="date" name="date" value="${today}"${r.valid_from ? ` min="${esc(r.valid_from)}"` : ''}> <button class="sub">終わらせる</button></form>`
+    : '';
+  return `<h1>現行の決定</h1>
+<p class="note">いま有効な、チームで承認された決定です。新しい決定で置き換えるときは、候補を出して承認します（古い決定は自動で失効します）。置き換えずにやめるとき（期間限定の価格の終了、やめた決まりなど）は、ここで終わらせます。</p>
+${now.length ? `<ul class="cards">${now.map(r => card(r, endForm(r))).join('')}</ul>` : '<p>いま有効な決定はありません。</p>'}
+${ending.length ? `<h2>終わる予定</h2><ul class="cards">${ending.map(r => card(r, `<p class="note">${esc(r.valid_to)}から無効（置き換える決定なし）</p>`)).join('')}</ul>` : ''}
+${ended.length ? `<h2>終わった決定（新しい順）</h2><ul class="cards">${ended.map(r => card(r, `<p class="note">${esc(r.valid_to)}で終了（置き換える決定なし）</p>`)).join('')}</ul>` : ''}`;
+}
+
+async function endDecision(user: string, id: string, date: string): Promise<string> {
+  return withStore(async db => {
+    const [d] = await db.query<any>('select label from decisions where id = $1', [id]);
+    if (!d) return 'その決定は見つかりませんでした。';
+    if (FOLDER) await recordAndApply(db, FOLDER, { v: 1, type: 'expired', at: new Date().toISOString(), by: user, decisionId: id, validTo: date }, folderProjectIds());
+    else await expire(db, id, user, date);
+    return `「${d.label}」を、${date}から無効にしました。`;
   });
 }
 
@@ -499,6 +545,10 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
           const msg = await act(() => decideFromDoc(user, f.get('project') ?? '', f.get('doc') ?? '', Number(f.get('amount')), f.get('do') ?? ''));
           return html(res, shell(user, '/', await candidatesView(user), msg));
         }
+        if (url.pathname === '/expire') {
+          const msg = await act(() => endDecision(user, f.get('id') ?? '', f.get('date') ?? ''));
+          return html(res, shell(user, '/current', await currentView(user), msg));
+        }
         if (url.pathname === '/team') {
           const msg = await act(() => changeTeam(user, f.get('do') ?? '', f.get('name') ?? ''));
           return html(res, shell(user, '/team', await teamView(user), msg));
@@ -511,6 +561,7 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         return;
       }
       switch (url.pathname) {
+        case '/current': return html(res, shell(user, '/current', await currentView(user)));
         case '/team': return html(res, shell(user, '/team', await teamView(user)));
         case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined)));
         case '/log': return html(res, shell(user, '/log', await logView()));

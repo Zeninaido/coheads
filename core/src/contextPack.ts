@@ -55,7 +55,7 @@ export function distinctivePart(request: string): string {
 }
 
 function view(d: Decision): DecisionView {
-  return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}) };
+  return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}), ...(d.retiredReason ? { retiredReason: d.retiredReason } : {}) };
 }
 
 function fmtValue(d: Decision): string {
@@ -75,7 +75,7 @@ function mmdd(date?: string) {
 
 /** Approved at some point and not withdrawn: its validity window, not its status, says when it applies. */
 function isEffectiveKind(d: Decision) {
-  return !!d.approvedAt && (d.status === 'approved' || (d.status === 'retired' && d.retiredReason === 'superseded'));
+  return !!d.approvedAt && (d.status === 'approved' || d.status === 'retired');
 }
 
 function isCurrent(d: Decision, asOf: string) {
@@ -151,7 +151,9 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const { all, current, currentByTopic, expired, scheduled, candidates } = await decisionState(db, project.id, asOf, ceiling);
   const previous: Decision[] = [];
   for (const d of [...expired].sort((a, b) => (b.validTo ?? '').localeCompare(a.validTo ?? ''))) {
-    if (currentByTopic.has(d.topicKey) && !previous.some(p => p.topicKey === d.topicKey)) previous.push(d);
+    // Replaced by a current decision, or ended with nothing in its place (#10): either way it no longer applies.
+    const ended = d.retiredReason === 'expired' && !currentByTopic.has(d.topicKey);
+    if ((currentByTopic.has(d.topicKey) || ended) && !previous.some(p => p.topicKey === d.topicKey)) previous.push(d);
   }
 
   const recorded = await db.query<OpenItem>(
