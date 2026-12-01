@@ -61,7 +61,7 @@ function shell(user: string, path: string, body: string, message?: string): stri
 <style>
 body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#222;line-height:1.6}
 h1{font-size:20px;margin:16px 0 4px}h2{font-size:16px;margin:24px 0 6px}
-nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #ddd}
+nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #ddd} label.pick{font-size:13px;color:#356;margin-right:6px;white-space:nowrap}
 nav a{padding:6px 12px;color:#356;text-decoration:none;border-radius:6px 6px 0 0}nav a.on{background:#356;color:#fff}
 ul.cards{padding:0}ul.cards>li{list-style:none;border:1px solid #ddd;border-radius:8px;padding:12px 14px;margin:10px 0}
 .t{font-size:16px}.m{color:#666;font-size:13px;margin:4px 0 8px}
@@ -82,15 +82,26 @@ ${body}</html>`;
 
 // ---- 承認待ち ----
 
+// Tick or untick every "選ぶ" box, and ask before acting on the ticked ones.
+const pickAll = (form: string) => `<button type="button" class="sub" onclick="document.querySelectorAll('input[form=${form}]').forEach(function(b){b.checked=true})">すべて選ぶ</button> <button type="button" class="sub" onclick="document.querySelectorAll('input[form=${form}]').forEach(function(b){b.checked=false})">選ぶのをやめる</button>`;
+const PICK_ALL = pickAll('bulk');
+const BULK_CONFIRM = "var n=document.querySelectorAll('input[form=bulk]:checked').length;if(!n){alert('選ばれた候補がありません。各候補の「選ぶ」にチェックを入れてください。');return false}var a=event.submitter&&event.submitter.value==='reject'?'却下':'承認';return confirm('選んだ'+n+'件を'+a+'します。よろしいですか？')";
+
 async function candidatesView(user: string): Promise<string> {
   const rows = await withStore(async db => {
     const cands = await db.query<any>(
-      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.recorded_at, d.recorded_by, d.sources, d.reason, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.recorded_at, d.recorded_by, d.sources, d.reason, d.replaces, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' order by d.recorded_at`);
     const out = [];
-    for (const c of cands) out.push({ ...c, mine: await can(db, user, 'approver', c.project_id) });
+    for (const c of cands) {
+      const ids: string[] = parse(c.replaces) ?? [];
+      const replacing = ids.length ? (await db.query<{ label: string }>('select label from decisions where id = any($1::text[])', [ids])).map(r => r.label) : [];
+      out.push({ ...c, replacing, mine: await can(db, user, 'approver', c.project_id) });
+    }
     return out;
   });
+  const mine = rows.filter(r => r.mine);
+  const bulk = mine.length >= 2;
   const items = rows.map(r => {
     const by = parse(r.recorded_by)?.id ?? '';
     const src = (parse(r.sources) ?? []).map((s: any) => s.title ?? s.uri).join('、');
@@ -98,15 +109,18 @@ async function candidatesView(user: string): Promise<string> {
       ? `<form method="post" action="/decide">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
          <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">却下する</button></form>`
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
-    return `<li><div class="t">${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}</div>${buttons}</li>`;
+    const pick = bulk && r.mine ? `<label class="pick"><input type="checkbox" name="id" value="${esc(r.id)}" form="bulk"> 選ぶ</label> ` : '';
+    return `<li><div class="t">${pick}${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
+      <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
   }).join('');
   const fromDocs = await docCandidatesView(user);
-  // Approve all shown at once (the ids on the page, so a candidate arriving meanwhile is not approved unseen).
-  const mine = rows.filter(r => r.mine);
-  const all = mine.length >= 2
-    ? `<form method="post" action="/decide-all" onsubmit="return confirm('下の${mine.length}件をすべて承認します。よろしいですか？')">${tokenField}${mine.map(r => `<input type="hidden" name="id" value="${esc(r.id)}">`).join('')}
-       <button>まとめて承認する（${mine.length}件）</button> <span class="note">内容を読んでから押してください。1件ずつ承認・却下することもできます。</span></form>`
+  // Several at once only by choice (#82): each candidate stays readable on its own card, and only the ones ticked
+  // there are approved or rejected. Nothing is ticked to begin with, so a candidate arriving meanwhile is never taken.
+  const all = bulk
+    ? `<form id="bulk" method="post" action="/decide-all" onsubmit="${BULK_CONFIRM}">${tokenField}
+       <p class="note">ふだんは1件ずつ、内容を読んで承認・却下してください。いくつかまとめるときは、下の各候補の「選ぶ」にチェックを入れてから押します。</p>
+       ${PICK_ALL}
+       <button name="do" value="approve">選んだ候補を承認する</button> <button name="do" value="reject" class="sub">選んだ候補を却下する</button></form>`
     : '';
   return `<h1>承認待ちの決定</h1>
 ${all}
@@ -240,17 +254,19 @@ async function endDecision(user: string, id: string, date: string): Promise<stri
   });
 }
 
-async function decideAll(user: string, ids: string[]): Promise<string> {
+async function decideAll(user: string, ids: string[], action = 'approve'): Promise<string> {
+  if (!ids.length) return '選ばれた候補がありません。';
+  if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
   const done: string[] = [];
   for (const id of ids) {
     const ok = await withStore(async db => {
       const [d] = await db.query<any>(`select project_id from decisions where id = $1 and status = 'candidate'`, [id]);
       return !!d && await can(db, user, 'approver', d.project_id);
     });
-    if (ok) { await decide(user, id, 'approve'); done.push(id); }
+    if (ok) { await decide(user, id, action); done.push(id); }
   }
   const skipped = ids.length - done.length;
-  return `${done.length}件を承認しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}`;
+  return `${done.length}件を${action === 'approve' ? '承認' : '却下'}しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}`;
 }
 
 // ---- 承認する人 ----
@@ -538,7 +554,7 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
           return html(res, shell(user, '/', await candidatesView(user), msg));
         }
         if (url.pathname === '/decide-all') {
-          const msg = await act(() => decideAll(user, f.getAll('id')));
+          const msg = await act(() => decideAll(user, f.getAll('id'), f.get('do') ?? 'approve'));
           return html(res, shell(user, '/', await candidatesView(user), msg));
         }
         if (url.pathname === '/doc-decide') {

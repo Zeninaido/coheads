@@ -73,6 +73,10 @@ export interface Decision {
   classification: Classification;
   supersedes?: string;
   reason?: DecisionReason;
+  /** A candidate: the approved decisions (on other topics) it replaces once nothing else that replaces them waits (#82). */
+  replaces?: string[];
+  /** A decision retired as superseded by decisions on other topics (#82). */
+  replacedBy?: string[];
 }
 
 export interface OpenItem {

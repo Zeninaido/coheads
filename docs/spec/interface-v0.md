@@ -312,6 +312,22 @@ interface DecisionReason {
 // Context Pack：同じ件に現行の決定がなければ previous に入る（retiredReason 'expired'）。
 ```
 
+1件に1つの決め事と、分けて置き換える（SC-47、#82）：
+
+```ts
+// propose_decision：text に複数の決め事（箇条書き2つ以上、「／」で並べた節、3つ以上の文、「〜は〜とし、〜は〜とする」）が
+// 入っていたら記録せず、「分けて出し直して」と返す（oneDecision.ts の severalDecisions）。金額の候補は見ない。
+// propose_decision に replaces?: string[]（置き換える現行の決定の名前。論点が違うときだけ）。共有フォルダの proposed にも replaces（決定のID、任意）。
+// 同じ論点の現行の決定に複数の決め事が入っていて、replaces がないときは記録せず、変える決め事・変えない決め事を
+// それぞれ replaces 付きの候補にするよう返す。
+// Decision に replaces?: string[]（候補）と replacedBy?: string[]（置き換えられた決定）。
+// 台帳：候補の承認・却下のあと、replaces に挙がった決定は、それを挙げる候補が1件も待っておらず、1件以上承認されたとき、
+// retiredReason 'superseded'、validTo = 承認された候補の適用日の遅いほう、replacedBy = 承認された候補 で置き換わる。
+// 台帳：replace(decisionId, approverId, replacedBy[], validTo?, note?)。承認済みの決定を、同じ案件の承認済みの決定（論点は別）で置き換える。削除しない。
+// 共有フォルダの記録：{ v: 1, type: 'replaced', at, by, decisionId, replacedBy, validTo?, note? }。前の版は「新しい版の記録」として数える。
+// 承認ページ：まとめての承認・却下は、各候補の「選ぶ」にチェックしたものだけ（最初は何も選ばれていない）。候補に「置き換える現行の決定」を出す。
+```
+
 これまでの経緯（SC-29）：
 
 ```ts
@@ -413,7 +429,7 @@ MCPのツール（v0）：
 
 - `get_context`（依頼文、案件のヒント）→ Context Pack
 - `get_document`（資料のID）→ 本文。本文の取得も、権限と機密区分の確認を通る。資料がない場合と見る権限がない場合は、同じ返答にする（試し実装で追加）
-- `propose_decision`（案件、論点、値、出典）→ 候補として登録する。出典に資料ID（`doc:`）を渡すと、資料の題名つきで記録する（試し実装で追加、SC-18）
+- `propose_decision`（案件、論点、値、出典、置き換える決定）→ 候補として登録する。1件に1つの決め事だけ（SC-47）。出典に資料ID（`doc:`）を渡すと、資料の題名つきで記録する（試し実装で追加、SC-18）
 
 AIからは承認できないようにする。承認を人の判断として残すため。
 

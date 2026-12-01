@@ -7,6 +7,7 @@ import { logAccess } from './audit';
 import { buildContextPack, getDocument } from './contextPack';
 import { propose, resolveProjectId } from './ledger';
 import { excerpt, renderCopyText, renderDocumentText } from './renderers/copyText';
+import { severalDecisions } from './oneDecision';
 import { allowedProjectIds, nameableProjects } from './permissions';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -195,7 +196,7 @@ if (!PLAIN) server.registerTool(
   {
     title: '決定の候補を登録',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: '会話の中で出た新しい決定を「候補」として登録する。承認はできない。現行になるのは、承認者が承認した後。',
+    description: '会話の中で出た新しい決定を「候補」として登録する。1件に1つの決め事にする（複数あれば、1つずつ分けて登録する。箇条書きや「／」で並べたものは記録されない）。現行の決定のうち、複数の決め事が入った1件の一部だけを変えるときは、変える決め事と、変えない決め事をそれぞれ別の候補にし、どれにも replaces にその決定の名前を入れる。承認はできない。現行になるのは、承認者が承認した後。',
     inputSchema: {
       project: z.string().describe('案件ID か案件名（get_context が返した「案件：」の名前。例 A社）'),
       label: z.string().describe('論点の表示名（例 提案価格）'),
@@ -207,19 +208,48 @@ if (!PLAIN) server.registerTool(
       valid_from: z.string().optional().describe('適用開始日 YYYY-MM-DD'),
       source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など'),
       reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。分からなければ省く'),
+      replaces: z.array(z.string()).optional().describe('この候補で置き換える現行の決定の名前（論点が違うときだけ。同じ論点なら省く）。複数の決め事が入った決定を分けるときに使う'),
     },
   },
-  async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason }) => {
+  async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason, replaces }) => {
     const msg = await withStore(async db => {
       project = await resolveProjectId(db, project);
+      // One decision per candidate (#82): a bundle could only be approved or rejected as a whole.
+      const several = amount_yen === undefined ? severalDecisions(label, text ?? '') : undefined;
+      if (several) {
+        await logAccess(db, {
+          userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
+          request: { project, label, topic_key, text, valid_from, source, reason }, returned: { refused: several },
+        });
+        return `記録していません。1件の候補に複数の決め事が入っています（${several}）。候補は1件に1つの決め事にして、分けて出し直してください。` +
+          '1つの決め事なら、決め事の文は短くし、なぜそう決めたかは reason に分けてください。';
+      }
+      const topicKey = topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`);
+      // What it replaces on other topics (#82), by the names the AI sees.
+      const now = await db.query<{ id: string; label: string; topic_key: string; value: any }>(
+        `select id, label, topic_key, value from decisions where project_id = $1 and status = 'approved'`, [project]);
+      const replacing = (replaces ?? []).map(r => now.find(d => d.label === r.trim() || (r.trim().length >= 8 && d.id.startsWith(r.trim()))));
+      if (replacing.some(r => !r)) {
+        const unknown = (replaces ?? []).filter((_, i) => !replacing[i]);
+        return `記録していません。replaces の「${unknown.join('」「')}」に当たる現行の決定がありません。現行の決定の名前をそのまま入れてください。`;
+      }
+      // Changing one part of a decision that holds several: replacing it on its own topic would drop the other parts.
+      const same = now.find(d => d.topic_key === topicKey);
+      const sameText = same ? (typeof same.value === 'string' ? JSON.parse(same.value) : same.value)?.text ?? '' : '';
+      if (same && !replacing.length && severalDecisions(same.label, sameText)) {
+        return `記録していません。同じ論点の現行の決定「${same.label}」には、複数の決め事が入っています。この候補で置き換えると、変えない決め事まで旧くなります。` +
+          `変える決め事だけを別の名前の候補にし、変えない決め事もそれぞれ別の候補にして、どれにも replaces に「${same.label}」を入れて出し直してください。` +
+          `「${same.label}」は、それらの候補がすべて承認か却下されたときに置き換わります。`;
+      }
       const fields = {
         projectId: project,
-        topicKey: topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`),
+        topicKey,
         label,
         value: (amount_yen !== undefined ? { type: 'money', amount: amount_yen, currency: 'JPY', period, tax } : { type: 'text', text: text ?? '' }) as any,
         validFrom: valid_from,
         sources: source ? [await sourceRef(db, source)] : [],
         ...(reason?.trim() ? { reason: { text: reason.trim().slice(0, 300), ...(source?.startsWith('doc:') ? { docId: source } : {}) } } : {}),
+        ...(replacing.length ? { replaces: replacing.map(r => r!.id) } : {}),
       };
       let d: { id: string };
       if (FOLDER) {
@@ -232,9 +262,11 @@ if (!PLAIN) server.registerTool(
       }
       await logAccess(db, {
         userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
-        request: { project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason }, returned: { candidate: d.id },
+        request: { project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason, replaces }, returned: { candidate: d.id },
       });
+      const bundles = replacing.filter(r => severalDecisions(r!.label, (typeof r!.value === 'string' ? JSON.parse(r!.value) : r!.value)?.text ?? ''));
       return `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
+        (bundles.length ? `「${bundles.map(b => b!.label).join('」「')}」に入っている決め事のうち、変えないものも、それぞれ replaces を付けた候補にしてください（出ていないと、承認したときにその決め事も旧くなります）。` : '') +
         (APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, project), APPROVAL_URL, !!FOLDER) : '');
     });
     return { content: [{ type: 'text', text: msg }] };
