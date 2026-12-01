@@ -1,6 +1,6 @@
 // Do the 「旧い」 marks land only on notes about the same matter as a later decision? (#72)
 // Runs the real search (searchMemory) with the real model over the made-up project in marks.json, for a few bars.
-//   cd core && bun ../eval/search/run_marks.ts [bar ...]      (default bars: 0.2 0.25 0.3 0.35 0.4)
+//   cd core && bun ../eval/search/run_marks.ts [bar ...]      (default bars: 0.1 0.15 0.2)
 // The model is read from ~/.coheads/models (or SB_DATA_DIR/models); it is downloaded there the first time.
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import { approve, propose } from '../../core/src/ledger';
 import { grant } from '../../core/src/permissions';
 import { searchMemory } from '../../core/src/memory';
 import { getEmbedder } from '../../core/src/embed';
+import { noteText } from '../../core/src/notes';
 
 type Set_ = { project: string; decisions: { key: string; text: string; validFrom: string }[]; memos: { date: string; text: string; must?: string[]; may?: string[] }[] };
 const set: Set_ = JSON.parse(readFileSync(join(import.meta.dir, 'marks.json'), 'utf8'));
@@ -19,9 +20,10 @@ const bars = process.argv.slice(2).map(Number).filter(n => n > 0);
 
 const root = mkdtempSync(join(tmpdir(), 'coheads-marks-'));
 mkdirSync(join(root, P));
-// Like a one-line note (jot): the title is the note itself.
+// Written the way a one-line note (jot) is: the title is the note itself, with the lines that say who kept it.
 const file = (i: number) => `${set.memos[i].date}-メモ-${String(i).padStart(2, '0')}`;
-set.memos.forEach((m, i) => writeFileSync(join(root, P, `${file(i)}.md`), `---\ntitle: ［メモ］${m.text}\ndate: ${m.date}\n---\n# ［メモ］${m.text}\n\n${m.text}\n`));
+set.memos.forEach((m, i) => writeFileSync(join(root, P, `${file(i)}.md`),
+  noteText({ projectId: P, title: `［メモ］${m.text}`, body: m.text, date: m.date, by: 'Claude（下書き）', now: new Date(`${m.date}T18:00:00+09:00`) })));
 
 const db = await connect();
 await reset(db);
@@ -38,7 +40,7 @@ for (const d of set.decisions) {
 const model = await getEmbedder(process.env.SB_DATA_DIR ?? join(homedir(), '.coheads'));
 if (!model) { console.error('モデルがまだありません（ダウンロードを始めました）。しばらくしてからもう一度。'); process.exit(1); }
 
-for (const bar of bars.length ? bars : [0.2, 0.25, 0.3, 0.35, 0.4]) {
+for (const bar of bars.length ? bars : [0.1, 0.15, 0.2]) {
   const e = { ...model, sameTopicCentered: bar };
   let hit = 0, miss = 0, wrong = 0;
   const notes: string[] = [];

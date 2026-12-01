@@ -8,7 +8,7 @@
 | `run_search_eval.py` | pg_bigm と gbrain のキーワード検索の比較（PostgreSQL が要る） |
 | `run_embed_eval_mac.py` | キーワード（bigram）、埋め込み、ハイブリッドの比較（Ollama が要る） |
 | `search_results.json` | 比較の結果 |
-| `marks.json`、`run_marks.ts` | ［旧い］の印が、同じ件の後の決め事にだけ付くか（架空の新人研修の案件、SC-40）。`cd core && bun ../eval/search/run_marks.ts [境目 ...]`。モデルは `~/.coheads/models` のものを使う |
+| `marks.json`、`run_marks.ts` | ［旧い］の印が、同じ件の後の決め事にだけ付くか（架空の新人研修の案件、SC-40）。メモは実際のひとことメモの形で書く（SC-43）。`cd core && bun ../eval/search/run_marks.ts [境目 ...]`。モデルは `~/.coheads/models` のものを使う |
 
 ## 意味検索を比べる（Mac、Ollama）
 
