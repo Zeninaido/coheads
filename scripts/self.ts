@@ -1,5 +1,6 @@
 // The developer's own use (自分使い) on the Mac: install the merged main into Claude Desktop, and go back to the one before.
-//   bun run self:update             build main (must equal origin/main), back up what is installed, install the new build
+//   bun run self:update             build main (must equal origin/main), back up what is installed, install the new build.
+//                                   Once a day: the version in use stays fixed through the day (--force to override)
 //   bun run self:rollback           put back the latest backup's extension (data stays as it is)
 //   bun run self:rollback --data    also put back the data (quit Claude Desktop first)
 //   bun run self:status             what is installed and which backups there are
@@ -29,6 +30,12 @@ const readJson = <T>(f: string): T | undefined => {
 };
 // Local time, so the names match the clock the developer reads (sortable: YYYYMMDD-HHMMSS).
 const stamp = (d: Date) => d.toLocaleString('sv-SE', { timeZone: process.env.SB_DISPLAY_TZ ?? 'Asia/Tokyo' }).replace(/[-:]/g, '').replace(' ', '-');
+
+const localDay = (d: Date) => d.toLocaleDateString('sv-SE', { timeZone: process.env.SB_DISPLAY_TZ ?? 'Asia/Tokyo' });
+/** self:update already ran today (Japan time). The developer uses one version per day, never one in development. */
+export function updatedToday(inst: Installed | undefined, now = new Date()): boolean {
+  return !!inst && localDay(new Date(inst.at)) === localDay(now);
+}
 
 /** What self:update last installed. Undefined when it was installed by hand. */
 export function installed(p: Paths): Installed | undefined {
@@ -107,7 +114,11 @@ function describe(b: Backup) {
   return `${b.name}（${i}${b.hasData ? '、データあり' : ''}）`;
 }
 
-function update(p: Paths) {
+function update(p: Paths, force: boolean) {
+  const last = installed(p);
+  if (!force && updatedToday(last)) {
+    throw new Error(`今日はもう入れ替えました（${last!.commit.slice(0, 7)}、${new Date(last!.at).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' })}）。使う版は1日1回だけ入れ替えます。壊れて使えないときは bun run self:rollback、どうしても入れ直すときは --force`);
+  }
   if (sh(['git', 'rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') throw new Error('main に切り替えてから実行してください（マージ済みの版だけを使う）');
   if (sh(['git', 'status', '--porcelain'])) throw new Error('作業中の変更があります。main をきれいにしてから実行してください');
   sh(['git', 'pull', '--ff-only', '--quiet']);
@@ -153,10 +164,10 @@ if (import.meta.main) {
   const [cmd, ...rest] = process.argv.slice(2);
   const p = paths();
   try {
-    if (cmd === 'update') update(p);
+    if (cmd === 'update') update(p, rest.includes('--force'));
     else if (cmd === 'rollback') rollback(p, rest.includes('--data'));
     else if (cmd === 'status') status(p);
-    else { console.error('usage: bun scripts/self.ts update | rollback [--data] | status'); process.exit(1); }
+    else { console.error('usage: bun scripts/self.ts update [--force] | rollback [--data] | status'); process.exit(1); }
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);
