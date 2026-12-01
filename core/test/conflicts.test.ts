@@ -102,6 +102,7 @@ describe('話題ごとの食い違い（#9）', () => {
     expect(doc('- 保守サポートは月額20,000円（税別）の案').map(m => m.topic)).toEqual(['maintenance']);
     expect(doc('## 初期費用\n- 見積：300,000円（税別）').map(m => m.topic)).toEqual(['initial']);
     expect(doc('- 提案価格は月額120,000円、初期費用は300,000円').map(m => [m.topic, m.amount])).toEqual([['price', 120000], ['initial', 300000]]);
+    expect(doc('- 価格はドル建てで、為替は1ドル150円で計算した').map(m => m.amount)).toEqual([]); // #80
   });
 
   test('価格と保守料は食い違いにしない。承認された価格があっても、保守料が資料どうしで食い違えば伝える', async () => {

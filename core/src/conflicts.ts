@@ -45,6 +45,7 @@ const TOPICS: [MoneyTopic, RegExp, string][] = [
   ['initial', /初期費用|導入費|構築費|設定費|初期/, '初期費用'],
   ['expenses', /交通費|出張費|旅費|経費|実費/, '経費'],
 ];
+const RATE = /為替|レート|ドル|ユーロ|\d\s*円\s*[\/／]\s*(?:USD|\$|ドル)|円安|円高/;
 const TOPIC_LABEL: Record<MoneyTopic, string> = { price: '価格', maintenance: '保守料', initial: '初期費用', expenses: '経費' };
 const topicIn = (text: string): MoneyTopic | undefined => TOPICS.find(([, re]) => re.test(text))?.[0];
 /** The topic of a decision or a line, by its words (price when nothing else is named). */
@@ -69,6 +70,7 @@ export function moneyMentions(doc: { id: string; title: string; updated_at: stri
     if (!PRICE.test(line) && !PRICE.test(lines[i - 1] ?? '')) return;
     const above = topicIn(lines[i - 1] ?? '');
     for (const clause of line.split(/[。、；;]/)) {
+      if (RATE.test(clause)) continue; // an exchange rate (1ドル150円) is not a price (#80)
       const topic = topicIn(clause) ?? above ?? 'price';
       for (const amount of moneyAmounts(normalize(clause, aliases))) {
         out.push({ amount, docId: `doc:${doc.id}`, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString().slice(0, 10), line: line.replace(/^[-#*\s]+/, ''), signal: signalOf(line), topic });
