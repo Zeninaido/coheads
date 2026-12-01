@@ -260,6 +260,8 @@ interface CandidateDraft {
 //   - 現行でない金額を書いている（get_context の注釈と同じ規則）
 //   - 決め事と同じ件（意味が近い）で、その決め事より前の日付
 //   - 置き換えられた決め事のほうに、今の決め事より近い
+//   「同じ件（意味が近い）」は、案件のメモと決め事が8件以上なら、その平均を引いてから比べて 0.15 以上（SC-40）。
+//   8件より少なければ、そのままの近さで 0.86 以上。
 interface MemoryHit { docId: string; projectId: string; title: string; date: string; snippet: string;
   old: string[]; current: { label: string; value: string; decidedOn: string }[] }
 // ベクトルは memory_vectors（doc_id, model, stamp, vec real[]）に持つ。モデルは手元で動く multilingual-e5-small（量子化）。
