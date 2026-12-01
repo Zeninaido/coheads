@@ -36,7 +36,11 @@ export interface MemoryResult {
 
 interface Row { id: string; project_id: string; title: string; body: string; body_norm: string; updated_at: string }
 
-const passage = (r: { title?: string | null; body: string }) => `${r.title ?? ''}\n${r.body}`.slice(0, 1200);
+// What a note says, without its heading and the lines every note carries (who kept it, "this is a record, not a
+// decision"). Those lines are the same in every note and are about decisions, so left in they pull every note toward
+// the decisions about decisions and drown what the note is about (#76).
+const content = (body: string) => body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\n{2,}/g, '\n').trim();
+export const passage = (r: { title?: string | null; body: string }) => `${r.title ?? ''}\n${content(r.body)}`.slice(0, 1200);
 const stampOf = (r: Row) => createHash('sha1').update(passage(r)).digest('hex').slice(0, 16);
 const day = (iso?: string) => (iso ? localDate(new Date(iso)) : '');
 const mmdd = (d: string) => (d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : '');
@@ -183,7 +187,7 @@ export async function searchMemory(
     }
     return {
       docId: `doc:${r.id}`, projectId: r.project_id, title: r.title, date,
-      snippet: r.body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      snippet: content(r.body).replace(/\s+/g, ' ').slice(0, 160),
       old, current: [...cited].map(d => ({ label: d.label, value: formatValue(d.value), decidedOn: decidedOn(d) })),
     };
   });

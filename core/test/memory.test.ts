@@ -170,3 +170,15 @@ describe('同じ分野のメモと決め事（#72）', () => {
     expect(await marks('昼休みと昼食')).toEqual([]);
   });
 });
+
+describe('メモの決まった行は、意味の近さに入れない（#76）', () => {
+  test('残した人と「このメモは記録で…」の行、見出しを除いて、中身とタイトルだけで比べる', async () => {
+    const { passage } = await import('../src/memory');
+    const { noteText } = await import('../src/notes');
+    const text = noteText({ projectId: 'p', title: '［メモ］定員は40名くらい', body: '定員は40名くらい', by: 'Claude', date: '2026-12-08' });
+    const body = text.replace(/^---[\s\S]*?---\n/, '');
+    const p = passage({ title: '［メモ］定員は40名くらい', body });
+    expect(p).toBe('［メモ］定員は40名くらい\n定員は40名くらい');
+    expect(p).not.toContain('承認');
+  });
+});

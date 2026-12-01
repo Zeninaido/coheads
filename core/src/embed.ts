@@ -86,7 +86,7 @@ async function loadLocal(dir: string): Promise<Embedder> {
   return {
     id: 'e5-small-q8',
     sameTopic: 0.86,
-    sameTopicCentered: 0.15, // eval/search/run_marks.ts: 6 of 9 true marks, none wrong (the plain 0.86 alone: 9 of 9, 45 wrong)
+    sameTopicCentered: 0.15, // eval/search/run_marks.ts (notes as jot writes them): 8 of 9 true marks, none wrong; 0.1 adds a wrong one on real notes (SC-43)
     embed: async (texts, kind) => {
       const out: Float32Array[] = [];
       for (const t of texts) out.push(await one(`${kind === 'query' ? 'query' : 'passage'}: ${t}`));
