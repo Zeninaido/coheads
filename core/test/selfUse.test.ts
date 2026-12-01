@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backup, installed, updatedToday, listBackups, paths, prune, replaceExtension, restore } from '../../scripts/self';
+import { backup, installed, listBackups, paths, prune, replaceExtension, restore } from '../../scripts/self';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -83,11 +83,4 @@ test('prune keeps the newest backups', () => {
   expect(gone).toEqual(['20261201-100000-before-update', '20261201-090000-before-update']);
   expect(listBackups(p).map((b) => b.name)[0]).toBe('20261201-150000-before-update');
   expect(listBackups(p)).toHaveLength(5);
-});
-
-test('update runs once a day (Japan time)', () => {
-  const inst = { version: '0.5.0', commit: 'aaaaaaa', at: '2026-12-01T00:03:00Z' }; // 12/1 09:03 JST
-  expect(updatedToday(inst, new Date('2026-12-01T14:59:00Z'))).toBe(true); // 12/1 23:59 JST
-  expect(updatedToday(inst, new Date('2026-12-01T15:00:00Z'))).toBe(false); // 12/2 00:00 JST
-  expect(updatedToday(undefined, new Date('2026-12-01T01:00:00Z'))).toBe(false); // installed by hand
 });
