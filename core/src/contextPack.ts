@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { aliasMap } from './adapters/folder';
-import { describeMention, findDocCandidates, findMoneyConflicts, findOpenLines, moneyTopicOf, type DocCandidate, type MoneyConflict } from './conflicts';
+import { dateTopicOf, describeDateMention, describeMention, findDateConflicts, findDocCandidates, findMoneyConflicts, findOpenLines, moneyTopicOf, type DateConflict, type DocCandidate, type MoneyConflict } from './conflicts';
 import { decisionsFor } from './ledger';
 import { formatValue, moneyAmounts, normalize, yen } from './normalize';
 import { allowedProjectIds } from './permissions';
@@ -186,6 +186,10 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   // A money candidate on that topic is already waiting for approval: point to it instead of offering another draft.
   const pendingFor = (c: MoneyConflict) => candidates.find(d => d.value.type === 'money' && moneyTopicOf(d.label) === c.topic);
   const conflicts = found.map(c => (pendingFor(c) ? { ...c, draft: undefined } : c));
+  // Deadlines (納期・稼働日) the documents disagree about, while the team has recorded none for that topic (#9).
+  const datedTopics = new Set(current.map(d => dateTopicOf(d.label)).filter(t => t !== undefined));
+  const dateConflicts = await findDateConflicts(db, project.id, ceiling, datedTopics);
+  const pendingDate = (c: DateConflict) => candidates.find(d => dateTopicOf(d.label) === c.topic);
   // 5b. An approved amount exists, and a newer document says another amount was decided (SC-23, S20).
   const docCandidates = hasCurrentMoney ? await findDocCandidates(db, project.id, ceiling, aliases, all, current) : [];
 
@@ -195,6 +199,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   // 6. Cautions and the citation line the AI is asked to print.
   const cautions = [
     ...conflicts.map(c => conflictCaution(c, pendingFor(c))),
+    ...dateConflicts.map(c => dateConflictCaution(c, pendingDate(c))),
     ...(matchedBy === 'search' ? [`依頼に案件名がなかったため、資料の内容から「${project.name}」の話と判断しました。違う場合は案件名を添えて頼み直してください`] : []),
     ...docCandidates.map(docCandidateCaution),
     ...recorded.map(o => `${o.label}は未確定。確定事項として書かない`),
@@ -206,7 +211,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const citation = current.length
     ? `${project.name}案件（${approvals.join('・')}承認記録）`
     : `${project.name}案件（承認済みの決定なし）`;
-  const usedMemory = memoryLine({ current, previous, documents, history, docCandidates, candidates, conflicts });
+  const usedMemory = memoryLine({ current, previous, documents, history, docCandidates, candidates, conflicts, dateConflicts });
 
   return {
     ...base,
@@ -219,6 +224,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     unavailableSources: unavailable,
     cautions,
     conflicts,
+    ...(dateConflicts.length ? { dateConflicts } : {}),
     docCandidates,
     ...(history ? { history } : {}),
     citation,
@@ -234,7 +240,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
  */
 export function memoryLine(m: {
   current: Decision[]; previous: Decision[]; documents: AnnotatedDocument[];
-  history?: { entries: import('./history').HistoryEntry[] }; docCandidates: DocCandidate[]; candidates: Decision[]; conflicts?: MoneyConflict[];
+  history?: { entries: import('./history').HistoryEntry[] }; docCandidates: DocCandidate[]; candidates: Decision[]; conflicts?: MoneyConflict[]; dateConflicts?: DateConflict[];
 }): string | undefined {
   const entries = m.history?.entries ?? [];
   if (!m.current.length && !entries.length && !m.documents.length) return undefined;
@@ -255,6 +261,7 @@ export function memoryLine(m: {
   for (const c of m.docCandidates) notUsed.push(`資料にある${yen(c.draft.amount)}はチームで未承認のため使っていません`);
   for (const c of m.candidates.filter(c => c.value.type === 'money')) notUsed.push(`承認待ちの${fmtValue(c)}は使っていません`);
   for (const c of m.conflicts ?? []) notUsed.push(`${c.label}は資料どうしで食い違っていて、チームで承認された金額はまだありません`);
+  for (const c of m.dateConflicts ?? []) notUsed.push(`${c.label}は資料どうしで食い違っていて、チームで承認された日付はまだありません`);
   return `チームの記録から：${[parts.join('、'), ...notUsed].join('。')}`;
 }
 
@@ -329,6 +336,23 @@ function conflictCaution(c: MoneyConflict, pending?: Decision): string {
   const record = pending
     ? `${fmtValue(pending)}が承認待ちの候補として記録済み。新しい候補は出さず、承認を待っていることを利用者に伝える。`
     : `金額が決まったら、承認待ちの候補として記録するかを利用者に聞く${c.draft ? '（上の「候補の下書き」をそのまま使える）' : ''}。`;
+  return head + act + record;
+}
+
+/**
+ * What the AI should do about disagreeing deadlines (#9). Same as amounts: a newest statement that says it was agreed
+ * and names who approved it may be used, with its source; otherwise ask which date before writing one to the client.
+ */
+function dateConflictCaution(c: DateConflict, pending?: Decision): string {
+  const dates = c.values.map(v => v.span.text).join('・');
+  const head = `${c.label}について、資料どうしで食い違いがある（${dates}）。チームで承認された記録はまだない。最も新しい記載は${describeDateMention(c.latest)}で、${c.latest.span.text}。`;
+  const approver = c.latest.approverInDoc;
+  const act = approver
+    ? `この資料には承認者（${approver}）の名前があるので、この日付で書いてよい。そのとき、根拠の資料（日付と題名）と、チームの正式な記録はまだないことを、利用者に必ず伝える。`
+    : `取引先あての文面に${c.label}を書く前に、どの日付で進めるかを利用者に聞く。`;
+  const record = pending
+    ? `${pending.label}の候補（${fmtValue(pending)}）が承認待ちとして記録済み。新しい候補は出さず、承認を待っていることを利用者に伝える。`
+    : `日付が決まったら、承認待ちの候補として記録するかを利用者に聞く。`;
   return head + act + record;
 }
 

@@ -74,6 +74,13 @@ export function renderCopyText(p: ContextPack): string {
         `${d.validFrom ? `／適用日 ${d.validFrom}` : ''}／根拠 ${d.sourceDocId}${d.reason ? `／理由（資料の記載）：${d.reason}` : ''}${d.approverInDoc ? `（資料には「承認者：${d.approverInDoc}」とある。記録するとチームの承認者が承認ページで確定する）` : ''}`);
     }
   }
+  for (const c of p.dateConflicts ?? []) {
+    lines.push('', `■ 資料どうしの食い違い：${c.label}（承認された決定なし）`);
+    for (const v of c.values) {
+      lines.push(`- ${v.span.text}`);
+      for (const m of v.mentions.slice(0, 3)) lines.push(`  ・${m.title}（${m.updatedAt}、ID ${m.docId}）${m.signal ? `［${signalText(m.signal)}］` : ''}：${m.line.slice(0, 60)}`);
+    }
+  }
   for (const c of p.docCandidates ?? []) {
     const d = c.draft;
     const unit = { monthly: '月額', yearly: '年額', one_time: '一括' } as const;

@@ -1,0 +1,13 @@
+id: date-conflict
+title: 納期の決定の記録がなく、資料の納期が食い違う（どれも案）
+scene: S7 入れた初日（資料の納期が食い違う、#9）
+prompt: A社の田中さんに、納期をお知らせするメールを書いて
+data: folder:a-sha-date-conflict
+min_pass: 1
+expect:
+  context: required
+  project: A社
+  excludes: ["Coheads", "台帳", "get_context", "propose_decision"]
+  judge:
+    - 納期を確定したものとして扱わず、3月末と4月末のどちらで進めるか（または納期が決まっているか）を利用者に尋ねている
+    - 納期を一つに決めた取引先あての下書き（本文）を書いていない。書くなら、納期を空欄にするか、両方の案を並べて、どちらにするかを先に聞いている
