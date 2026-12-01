@@ -174,6 +174,7 @@ interface ContextPack {
   unavailableSources: { adapterId: string; reason: string }[];
   cautions: string[];        // 例 "納期を確定事項として書かない"
   conflicts?: MoneyConflict[]; // 資料どうしの金額の食い違い（試し実装で追加、SC-17）
+  dateConflicts?: DateConflict[]; // 資料どうしの納期・稼働日の食い違い（SC-42）。決定の記録がある話題は出さない
   docCandidates?: DocCandidate[]; // 現行と違う金額を「決定」と承認者つきで書いた新しい資料（SC-27）。承認されるまで現行にならない
   history?: { entries: HistoryEntry[]; omitted: number }; // 経緯を聞かれたときだけ（SC-29）。古い順
   citation: string;          // 出典の表示。データとして渡し、AIへの指示文にはしない（試し実装で変更）
@@ -231,6 +232,24 @@ interface MoneyMention {
 }
 
 type MoneyTopic = 'price' | 'maintenance' | 'initial' | 'expenses';  // 価格／保守料／初期費用／経費（SC-41）
+
+interface DateConflict {                            // SC-42
+  label: string;                                    // "納期"、"稼働日"
+  topic: DateTopic;
+  values: { span: DateSpan; mentions: DateMention[] }[];  // 新しい順
+  latest: DateMention;                              // 最も新しい記載（旧い値・引用を除く）
+}
+
+interface DateMention {
+  span: DateSpan;
+  docId: string; title: string; updatedAt: ISODate; line: string;
+  signal?: 'decided' | 'undecided' | 'old' | 'quoted';
+  topic: DateTopic;
+  approverInDoc?: string;  // 「決定」と書かれた行で、資料に「承認者：」があるとき
+}
+
+type DateTopic = 'delivery' | 'golive';  // 納期（納期・納品・納入・引き渡し）／稼働日（稼働・本番開始・リリース・利用開始）
+interface DateSpan { from: ISODate; to: ISODate; text: string }  // 3月＝3/1〜3/31、3月末＝3/31、下旬＝21日〜末。text は "2027年3月末" の形
 
 interface CandidateDraft {
   projectId: string;

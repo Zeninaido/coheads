@@ -220,3 +220,127 @@ export async function findOpenLines(db: Db, projectId: string, ceiling: Classifi
   }
   return out.slice(0, max);
 }
+
+// ---------- #9: dates (納期・稼働日) that disagree across documents ----------
+
+export type DateTopic = 'delivery' | 'golive';
+const DATE_TOPICS: [DateTopic, RegExp, string][] = [
+  ['delivery', /納期|納品|納入|引き渡し|引渡し/, '納期'],
+  ['golive', /稼働|本番開始|本番の開始|リリース|サービス開始|利用開始/, '稼働日'],
+];
+const DATE_LABEL: Record<DateTopic, string> = { delivery: '納期', golive: '稼働日' };
+const dateTopicIn = (text: string): DateTopic | undefined => DATE_TOPICS.find(([, re]) => re.test(text))?.[0];
+/** The date topic a decision's label names, if any. */
+export const dateTopicOf = (text: string): DateTopic | undefined => dateTopicIn(text);
+export const dateTopicLabel = (t: DateTopic) => DATE_LABEL[t];
+
+/** A day or a stretch of days a document gives for a deadline. 3月 is the whole month; 3月末 and 3月31日 are the same day. */
+export interface DateSpan { from: string; to: string; text: string } // YYYY-MM-DD, inclusive; text like 2027年3月末
+export interface DateMention { span: DateSpan; docId: string; title: string; updatedAt: string; line: string; signal?: MentionSignal; topic: DateTopic; approverInDoc?: string }
+export interface DateConflict {
+  label: string; // 納期, 稼働日
+  topic: DateTopic;
+  values: { span: DateSpan; mentions: DateMention[] }[];
+  latest: DateMention; // the newest document that states a date (not an old or quoted one, when there is another)
+}
+
+const JP_DATE = /(?:(\d{4})年)?(\d{1,2})月(?:(\d{1,2})日|(末|上旬|初旬|中旬|下旬))?/g;
+const SLASH_DATE = /(?:(\d{4})[\/-])?(\d{1,2})\/(\d{1,2})|(\d{4})-(\d{1,2})-(\d{1,2})/g;
+// A date that names when something else happened (the meeting where it was agreed), not the deadline itself.
+const EVENT_AFTER = /^\s*(?:の|に|まで)?\s*(?:会議|打ち合わせ|打合せ|定例|ミーティング|面談|訪問|メール|電話|連絡|ご連絡)/;
+const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const lastDay = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+function span(y: number, m: number, day?: number, part?: string): DateSpan | undefined {
+  if (m < 1 || m > 12) return undefined;
+  const end = lastDay(y, m);
+  if (day !== undefined) return day >= 1 && day <= end ? { from: iso(y, m, day), to: iso(y, m, day), text: `${y}年${m}月${day}日` } : undefined;
+  if (part === '末') return { from: iso(y, m, end), to: iso(y, m, end), text: `${y}年${m}月末` };
+  if (part === '上旬' || part === '初旬') return { from: iso(y, m, 1), to: iso(y, m, 10), text: `${y}年${m}月上旬` };
+  if (part === '中旬') return { from: iso(y, m, 11), to: iso(y, m, 20), text: `${y}年${m}月中旬` };
+  if (part === '下旬') return { from: iso(y, m, 21), to: iso(y, m, end), text: `${y}年${m}月下旬` };
+  return { from: iso(y, m, 1), to: iso(y, m, end), text: `${y}年${m}月` };
+}
+
+/**
+ * Deadline-like dates in a piece of text, read as days after the document was written: a date without a year is in
+ * the document's year, or the next one when its month has already passed. A date on or before the document's day, or
+ * one that names a meeting or a mail, is not a deadline.
+ */
+export function datesIn(text: string, docDay: string): DateSpan[] {
+  const t = text.normalize('NFKC');
+  const [dy, dm] = docDay.split('-').map(Number);
+  const yearFor = (y: string | undefined, m: number) => (y ? Number(y) : m < dm ? dy + 1 : dy);
+  const out: DateSpan[] = [];
+  const take = (s: DateSpan | undefined, end: number) => {
+    if (!s || s.to <= docDay || EVENT_AFTER.test(t.slice(end))) return;
+    if (!out.some(o => o.from === s.from && o.to === s.to)) out.push(s);
+  };
+  for (const x of t.matchAll(JP_DATE)) {
+    const m = Number(x[2]);
+    take(span(yearFor(x[1], m), m, x[3] ? Number(x[3]) : undefined, x[4]), x.index! + x[0].length);
+  }
+  for (const x of t.matchAll(SLASH_DATE)) {
+    const [y, m, d] = x[4] ? [x[4], Number(x[5]), Number(x[6])] : [x[1], Number(x[2]), Number(x[3])];
+    take(span(yearFor(y, m), m, d), x.index! + x[0].length);
+  }
+  return out;
+}
+
+/** Two spans agree when one holds the other (3月 and 3月31日; 3月下旬 and 3月末). */
+const agree = (a: DateSpan, b: DateSpan) => (a.from <= b.from && b.to <= a.to) || (b.from <= a.from && a.to <= b.to);
+
+/** Deadline dates in a document: a date in a sentence about 納期 or 稼働 (or under such a heading). */
+export function dateMentions(doc: { id: string; title: string; updated_at: string; body: string }): DateMention[] {
+  const day = new Date(doc.updated_at).toISOString().slice(0, 10);
+  const lines = doc.body.split('\n');
+  const approver = doc.body.match(/承認者\s*[:：]\s*(.+)/)?.[1]?.trim();
+  const out: DateMention[] = [];
+  lines.forEach((raw, i) => {
+    if (/^\s*#/.test(raw)) return; // a heading names the document
+    const line = raw.trim();
+    const above = /^\s*(#|■|【)/.test(lines[i - 1] ?? '') ? dateTopicIn(lines[i - 1]) : undefined;
+    for (const sentence of line.split(/[。；;]/)) {
+      let carried: DateTopic | undefined;
+      for (const clause of sentence.split(/[、,]/)) {
+        carried = dateTopicIn(clause) ?? carried;
+        const topic = carried ?? dateTopicIn(sentence) ?? above;
+        if (!topic) continue;
+        for (const s of datesIn(clause, day)) {
+          const signal = signalOf(line);
+          out.push({ span: s, docId: `doc:${doc.id}`, title: doc.title, updatedAt: day, line: line.replace(/^[-*\s]+/, ''), signal, topic, ...(signal === 'decided' && approver ? { approverInDoc: approver } : {}) });
+        }
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * Deadlines that disagree across a project's documents (within the destination's ceiling): per topic, two dates that
+ * cannot both hold (3月末 and 4月15日; not 3月 and 3月31日). Topics in `skip` (the team recorded a decision for them)
+ * are left out. Newest first.
+ */
+export async function findDateConflicts(db: Db, projectId: string, ceiling: Classification, skip: Set<DateTopic> = new Set()): Promise<DateConflict[]> {
+  const docs = await projectDocs(db, projectId, ceiling);
+  const all = docs.flatMap(d => dateMentions(d));
+  const latestOf = (ms: DateMention[]) => ms.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
+  const out: DateConflict[] = [];
+  for (const topic of new Set(all.map(m => m.topic))) {
+    if (skip.has(topic)) continue;
+    const mentions = all.filter(m => m.topic === topic);
+    if (!mentions.some(a => mentions.some(b => !agree(a.span, b.span)))) continue;
+    const bySpan = new Map<string, DateMention[]>();
+    for (const m of mentions) bySpan.set(m.span.text, [...(bySpan.get(m.span.text) ?? []), m]);
+    const values = [...bySpan.values()]
+      .map(ms => ({ span: ms[0].span, mentions: ms.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }))
+      .sort((a, b) => latestOf(b.mentions).updatedAt.localeCompare(latestOf(a.mentions).updatedAt));
+    const fresh = mentions.filter(m => m.signal !== 'old' && m.signal !== 'quoted');
+    out.push({ label: DATE_LABEL[topic], topic, values, latest: latestOf(fresh.length ? fresh : mentions) });
+  }
+  return out.sort((a, b) => b.latest.updatedAt.localeCompare(a.latest.updatedAt));
+}
+
+export function describeDateMention(m: DateMention): string {
+  return `${m.updatedAt}の「${m.title}」${m.signal ? `（${SIGNAL_TEXT[m.signal]}）` : ''}`;
+}

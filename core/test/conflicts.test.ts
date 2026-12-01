@@ -123,3 +123,62 @@ describe('話題ごとの食い違い（#9）', () => {
     }
   });
 });
+
+describe('日付の食い違い（#9）', () => {
+  test('納期・稼働の日付を読む。年のない日付は資料の日より後として読み、会議の日や過去の日は数えない', async () => {
+    const { dateMentions } = await import('../src/conflicts');
+    const doc = (body: string) => dateMentions({ id: 'x', title: 't', updated_at: '2026-11-20', body }).map(m => [m.topic, m.span.text]);
+    expect(doc('- 納期は2027年3月末で合意。')).toEqual([['delivery', '2027年3月末']]);
+    expect(doc('- 納期は3月31日。稼働は4月上旬')).toEqual([['delivery', '2027年3月31日'], ['golive', '2027年4月上旬']]);
+    expect(doc('- 11月18日の定例で、納期を2027/4/15に延ばす案が出た')).toEqual([['delivery', '2027年4月15日']]);
+    expect(doc('- 次回の打ち合わせは12月5日')).toEqual([]);
+    expect(doc('- 12月3日の会議で納期を話す')).toEqual([]);
+    expect(doc('## 納期\n- 2027年3月末')).toEqual([['delivery', '2027年3月末']]);
+    expect(doc('- 納期は先方の稼働日程が決まってから調整する。現時点では未定。')).toEqual([]);
+  });
+
+  const add = (id: string, date: string, title: string, body: string) => db.query(
+    `insert into documents (id, project_id, adapter_id, uri, title, body, body_norm, updated_at, classification)
+     values ($1, 'a-sha', 'folder', $1, $2, $3, $3, $4, 'internal')`, [id, title, body, date]);
+
+  test('3月末と4月15日は食い違い。3月と3月末は食い違いにしない', async () => {
+    await add('d9-1', '2026-11-20', 'A社 打ち合わせメモ', '- 納期は2027年3月末で合意。');
+    await add('d9-2', '2026-11-27', 'A社 スケジュール案', '- 納期は4月15日の案が出ている。');
+    await add('d9-3', '2026-11-21', 'A社 社内メモ', '- 納品は3月中に。');
+    try {
+      const p = await ask();
+      expect(p.dateConflicts!.map(c => c.label)).toEqual(['納期']);
+      expect(p.dateConflicts![0].values.map(v => v.span.text)).toEqual(['2027年4月15日', '2027年3月', '2027年3月末']);
+      expect(p.dateConflicts![0].latest.docId).toBe('doc:d9-2');
+      const caution = p.cautions.find(c => c.startsWith('納期について'))!;
+      expect(caution).toContain('資料どうしで食い違いがある');
+      expect(caution).toContain('どの日付で進めるかを利用者に聞く');
+      expect(renderCopyText(p)).toContain('■ 資料どうしの食い違い：納期');
+      expect(p.memoryLine).toContain('納期は資料どうしで食い違っていて');
+
+      await db.query(`delete from documents where id = 'd9-2'`);
+      expect((await ask()).dateConflicts).toBeUndefined(); // 3月 holds 3月末
+    } finally {
+      await db.query(`delete from documents where id like 'd9-%'`);
+    }
+  });
+
+  test('最も新しい記載が承認者つきの決定なら、その日付で書いてよいと伝える。納期の決定があれば出さない', async () => {
+    await add('d9-1', '2026-11-20', 'A社 打ち合わせメモ', '- 納期は2027年3月末の案。');
+    await add('d9-2', '2026-11-27', 'A社 納期の決定', '- 納期は2027年4月15日に決定。\n- 承認者：佐藤（営業責任者）');
+    try {
+      const p = await ask();
+      expect(p.cautions.find(c => c.startsWith('納期について'))).toContain('承認者（佐藤（営業責任者））の名前があるので、この日付で書いてよい');
+
+      const { propose, approve } = await import('../src/ledger');
+      const d = await propose(db, { projectId: 'a-sha', topicKey: 'delivery', label: '納期', value: { type: 'date', date: '2027-04-15' } as any,
+        validFrom: '2026-11-25', sources: [], by: { type: 'user', id: 'suzuki' } });
+      const pending = await ask();
+      expect(pending.cautions.find(c => c.startsWith('納期について'))).toContain('承認待ちとして記録済み');
+      await approve(db, d.id, 'sato', new Date('2026-11-25T12:00:00+09:00'));
+      expect((await ask()).dateConflicts).toBeUndefined();
+    } finally {
+      await db.query(`delete from documents where id like 'd9-%'`);
+    }
+  });
+});

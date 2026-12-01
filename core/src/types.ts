@@ -124,6 +124,8 @@ export interface ContextPack {
   cautions: string[];
   /** Amounts that disagree across documents while the ledger has no approved amount (see conflicts.ts). */
   conflicts?: import('./conflicts').MoneyConflict[];
+  /** Deadlines (納期・稼働日) that disagree across documents while the team has recorded none for that topic (#9). */
+  dateConflicts?: import('./conflicts').DateConflict[];
   /** Newer documents that state a decided amount different from the current one; not recorded until approved (SC-23). */
   docCandidates?: import('./conflicts').DocCandidate[];
   /** The project's story in date order, when the request asks about it ("これまでの経緯"). */
