@@ -112,7 +112,7 @@ describe('ひとことメモ（MCP）', () => {
       const names = (await client.listTools()).tools.map(t => t.name);
       expect(names).toEqual(expect.arrayContaining(['jot', 'search_memory']));
       const r: any = await client.callTool({ name: 'jot', arguments: { text: 'ベクトル検索は WASM 版なら拡張機能に入る', kind: '学び' } });
-      expect(r.content[0].text).toMatch(/^残しました：Coheads開発\/\d{4}-\d{2}-\d{2}-メモ-［学び］ベクトル検索は WASM 版なら拡張機能に入る\.md。決め事ではありません。$/);
+      expect(r.content[0].text).toMatch(/^残しました：Coheads開発\/\d{4}-\d{2}-\d{2}-メモ-学び-ベクトル検索は WASM 版なら拡張機能に入る\.md。決め事ではありません。$/);
       const file = readdirSync(join(folder, P)).find(n => n.includes('学び'))!;
       expect(readFileSync(join(folder, P, file), 'utf8')).toContain('ベクトル検索は WASM 版なら拡張機能に入る');
       const s: any = await client.callTool({ name: 'search_memory', arguments: { query: 'WASM 版' } });

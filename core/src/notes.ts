@@ -18,9 +18,12 @@ const MAX_BODY = 4000;
 const localDay = (d: Date, tz = process.env.SB_DISPLAY_TZ ?? 'Asia/Tokyo') => d.toLocaleDateString('sv-SE', { timeZone: tz });
 const localTime = (d: Date, tz = process.env.SB_DISPLAY_TZ ?? 'Asia/Tokyo') => d.toLocaleString('sv-SE', { timeZone: tz }).slice(0, 16);
 
-/** A file name people can read: date, "メモ", and the title without characters folders refuse. */
+/**
+ * A file name people can read: date, "メモ", and the title without characters folders refuse.
+ * A one-line memo's kind (［学び］) becomes "学び-", and "12/1" becomes "12-1" (#66).
+ */
 export function noteFileName(date: string, title: string): string {
-  const safe = title.replace(/[\\/:*?"<>|#\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'メモ';
+  const safe = title.replace(/^［([^］]{1,10})］/, '$1-').replace(/\//g, '-').replace(/[\\:*?"<>|#\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'メモ';
   return `${date}-メモ-${safe}.md`;
 }
 

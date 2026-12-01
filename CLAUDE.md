@@ -35,7 +35,7 @@ Coheads（コヘッズ）は、自分の決め事と経緯を、どの AI から
 
 ```bash
 cd core && bun install          # 初回
-bun run test                    # L1：自動テスト（core/ で bun test）
+bun run test                    # L1：自動テスト（core/ で bun test --timeout 30000。PGLite の起動が既定の5秒を超えることがある、#51）
 bun run build                   # 配布物を dist/ に作る（coheads.mcpb、coheads-plugin.zip）
 bun run version:check           # 版の番号がすべてのファイルでそろっているか
 bun run version:set 0.4.0       # 版を上げる（ルートの package.json が正本）

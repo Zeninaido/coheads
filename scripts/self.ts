@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const ROOT = join(import.meta.dir, '..');
-const KEEP = 5;
+const KEEP = 3; // each backup is about 170MB (mostly the data)
 
 export type Paths = { ext: string; data: string; backups: string };
 export type Installed = { version: string; commit: string; at: string };
@@ -27,7 +27,8 @@ export function paths(env: Record<string, string | undefined> = process.env): Pa
 const readJson = <T>(f: string): T | undefined => {
   try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return undefined; }
 };
-const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+// Local time, so the names match the clock the developer reads (sortable: YYYYMMDD-HHMMSS).
+const stamp = (d: Date) => d.toLocaleString('sv-SE', { timeZone: process.env.SB_DISPLAY_TZ ?? 'Asia/Tokyo' }).replace(/[-:]/g, '').replace(' ', '-');
 
 /** What self:update last installed. Undefined when it was installed by hand. */
 export function installed(p: Paths): Installed | undefined {
