@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { aliasMap } from './adapters/folder';
-import { describeMention, findDocCandidates, findMoneyConflict, findOpenLines, type DocCandidate, type MoneyConflict } from './conflicts';
+import { describeMention, findDocCandidates, findMoneyConflicts, findOpenLines, moneyTopicOf, type DocCandidate, type MoneyConflict } from './conflicts';
 import { decisionsFor } from './ledger';
 import { formatValue, moneyAmounts, normalize, yen } from './normalize';
 import { allowedProjectIds } from './permissions';
@@ -179,12 +179,13 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     }
   }
 
-  // 5. No approved amount yet: say so when documents disagree about one.
+  // 5. No approved amount yet for a topic (price, maintenance fee, ...): say so when documents disagree about it (#9).
   const hasCurrentMoney = current.some(d => d.value.type === 'money');
-  const found = hasCurrentMoney ? undefined : await findMoneyConflict(db, project.id, ceiling, aliases);
-  // A money candidate is already waiting for approval: point to it instead of offering another draft.
-  const pendingMoney = candidates.find(c => c.value.type === 'money');
-  const conflict = found && pendingMoney ? { ...found, draft: undefined } : found;
+  const approvedTopics = new Set(current.filter(d => d.value.type === 'money').map(d => moneyTopicOf(d.label)));
+  const found = await findMoneyConflicts(db, project.id, ceiling, aliases, approvedTopics);
+  // A money candidate on that topic is already waiting for approval: point to it instead of offering another draft.
+  const pendingFor = (c: MoneyConflict) => candidates.find(d => d.value.type === 'money' && moneyTopicOf(d.label) === c.topic);
+  const conflicts = found.map(c => (pendingFor(c) ? { ...c, draft: undefined } : c));
   // 5b. An approved amount exists, and a newer document says another amount was decided (SC-23, S20).
   const docCandidates = hasCurrentMoney ? await findDocCandidates(db, project.id, ceiling, aliases, all, current) : [];
 
@@ -193,7 +194,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
 
   // 6. Cautions and the citation line the AI is asked to print.
   const cautions = [
-    ...(conflict ? [conflictCaution(conflict, pendingMoney)] : []),
+    ...conflicts.map(c => conflictCaution(c, pendingFor(c))),
     ...(matchedBy === 'search' ? [`依頼に案件名がなかったため、資料の内容から「${project.name}」の話と判断しました。違う場合は案件名を添えて頼み直してください`] : []),
     ...docCandidates.map(docCandidateCaution),
     ...recorded.map(o => `${o.label}は未確定。確定事項として書かない`),
@@ -205,7 +206,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   const citation = current.length
     ? `${project.name}案件（${approvals.join('・')}承認記録）`
     : `${project.name}案件（承認済みの決定なし）`;
-  const usedMemory = memoryLine({ current, previous, documents, history, docCandidates, candidates, conflict });
+  const usedMemory = memoryLine({ current, previous, documents, history, docCandidates, candidates, conflicts });
 
   return {
     ...base,
@@ -217,7 +218,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     documents,
     unavailableSources: unavailable,
     cautions,
-    conflicts: conflict ? [conflict] : [],
+    conflicts,
     docCandidates,
     ...(history ? { history } : {}),
     citation,
@@ -233,7 +234,7 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
  */
 export function memoryLine(m: {
   current: Decision[]; previous: Decision[]; documents: AnnotatedDocument[];
-  history?: { entries: import('./history').HistoryEntry[] }; docCandidates: DocCandidate[]; candidates: Decision[]; conflict?: MoneyConflict;
+  history?: { entries: import('./history').HistoryEntry[] }; docCandidates: DocCandidate[]; candidates: Decision[]; conflicts?: MoneyConflict[];
 }): string | undefined {
   const entries = m.history?.entries ?? [];
   if (!m.current.length && !entries.length && !m.documents.length) return undefined;
@@ -253,7 +254,7 @@ export function memoryLine(m: {
   }
   for (const c of m.docCandidates) notUsed.push(`資料にある${yen(c.draft.amount)}はチームで未承認のため使っていません`);
   for (const c of m.candidates.filter(c => c.value.type === 'money')) notUsed.push(`承認待ちの${fmtValue(c)}は使っていません`);
-  if (m.conflict) notUsed.push(`${m.conflict.label}は資料どうしで食い違っていて、チームで承認された金額はまだありません`);
+  for (const c of m.conflicts ?? []) notUsed.push(`${c.label}は資料どうしで食い違っていて、チームで承認された金額はまだありません`);
   return `チームの記録から：${[parts.join('、'), ...notUsed].join('。')}`;
 }
 

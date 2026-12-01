@@ -80,8 +80,8 @@ describe('引用された金額（#29）', () => {
        values ('2026-11-27-a-mail', 'a-sha', 'folder', 'a-sha/mail.md', 'A社 田中様からのメール', $1, $1, '2026-11-27', 'internal')`,
       ['- 先日ご提示いただいた月額100,000円（税別）のお見積りで、社内の稟議を進めております。\n> 提案価格：月額100,000円（税別）']);
     const db2 = db;
-    const { findMoneyConflict } = await import('../src/conflicts');
-    const c = await findMoneyConflict(db2, 'a-sha', 'confidential', {});
+    const { findMoneyConflicts } = await import('../src/conflicts');
+    const [c] = await findMoneyConflicts(db2, 'a-sha', 'confidential', {});
     const quoted = c!.values.find(v => v.amount === 100000)!.mentions.filter(m => m.docId === 'doc:2026-11-27-a-mail');
     expect(quoted.map(m => m.signal)).toEqual(['quoted', 'quoted']);
     expect(c!.latest).toMatchObject({ amount: 120000, docId: 'doc:2026-11-24-a-price-approval', signal: 'decided' });
@@ -91,5 +91,35 @@ describe('引用された金額（#29）', () => {
     // With an approved price (earlier tests here approved 120,000), the mail is annotated like any old document.
     expect(renderCopyText(await ask())).toMatch(/A社 田中様からのメール[^\n]*\n[^\n]*\n\s+※ この文書の提案価格100,000円は現行ではない/);
     await db.query(`delete from documents where id = '2026-11-27-a-mail'`);
+  });
+});
+
+describe('話題ごとの食い違い（#9）', () => {
+  test('金額は、書かれた句（なければ上の見出し）の話題で分ける', async () => {
+    const { moneyMentions } = await import('../src/conflicts');
+    const doc = (body: string) => moneyMentions({ id: 'x', title: 't', updated_at: '2026-11-27', body }, {});
+    expect(doc('- 理由：他社が初期費用を無料にしているため。値上げ（月額12万円）の納得感を高める').map(m => m.topic)).toEqual(['price']);
+    expect(doc('- 保守サポートは月額20,000円（税別）の案').map(m => m.topic)).toEqual(['maintenance']);
+    expect(doc('## 初期費用\n- 見積：300,000円（税別）').map(m => m.topic)).toEqual(['initial']);
+    expect(doc('- 提案価格は月額120,000円、初期費用は300,000円').map(m => [m.topic, m.amount])).toEqual([['price', 120000], ['initial', 300000]]);
+  });
+
+  test('価格と保守料は食い違いにしない。承認された価格があっても、保守料が資料どうしで食い違えば伝える', async () => {
+    const add = (id: string, date: string, title: string, body: string) => db.query(
+      `insert into documents (id, project_id, adapter_id, uri, title, body, body_norm, updated_at, classification)
+       values ($1, 'a-sha', 'folder', $1, $2, $3, $3, $4, 'internal')`, [id, title, body, date]);
+    await add('t9-1', '2026-11-27', 'A社 保守サポートの検討メモ', '- 保守サポートは月額20,000円（税別）の案。');
+    await add('t9-2', '2026-11-28', 'A社 保守サポートの決定', '- 決定：保守サポートは月額25,000円（税別）とする');
+    await add('t9-3', '2026-11-28', 'A社 初期費用', '- 初期費用：300,000円（税別）');
+    try {
+      const p = await ask();
+      expect(p.conflicts!.map(c => c.label)).toEqual(['金額（保守料）']);
+      expect(p.conflicts![0].values.map(v => v.amount)).toEqual([25000, 20000]);
+      expect(p.conflicts![0].draft).toMatchObject({ label: '保守料', amount: 25000, period: 'monthly' });
+      expect(p.cautions.join('\n')).toContain('金額（保守料）について、資料どうしで食い違いがある（25,000円・20,000円）');
+      expect(p.cautions.join('\n')).not.toContain('金額（価格・見積）について');
+    } finally {
+      await db.query(`delete from documents where id like 't9-%'`);
+    }
   });
 });

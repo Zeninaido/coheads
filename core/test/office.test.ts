@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extract, isReadable, tidyCjkSpaces } from '../src/adapters/extract';
 import { FolderAdapter } from '../src/adapters/folder';
-import { findMoneyConflict } from '../src/conflicts';
+import { findMoneyConflicts } from '../src/conflicts';
 import { connect, reset, type Db } from '../src/db';
 
 const OFFICE = join(import.meta.dir, 'fixtures', 'office');
@@ -71,7 +71,7 @@ if (process.env.SB_ENGINE !== 'postgres') describe('a folder with Word and PDF',
   });
 
   test('amounts in Word and PDF are compared like any other document', async () => {
-    const c = await findMoneyConflict(db, 'A社', 'confidential', {});
+    const [c] = await findMoneyConflicts(db, 'A社', 'confidential', {});
     expect(c?.values.map(v => v.amount).sort()).toEqual([100000, 120000]);
   });
 
