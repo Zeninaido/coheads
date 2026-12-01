@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from './db';
-import { approve, expire, propose, reject } from './ledger';
+import { approve, expire, propose, reject, replace } from './ledger';
 import { grant } from './permissions';
 import type { Classification, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
 
@@ -22,17 +22,21 @@ export type LedgerEvent =
   | { v: 1; type: 'proposed'; at: string; by: string; decisionId: string; projectId: string; topicKey: string; label: string;
       value: DecisionValue; validFrom?: ISODate; sources: SourceRef[]; classification?: Classification;
       /** Optional (SC-30); older versions skip a field they do not know. */
-      reason?: DecisionReason }
+      reason?: DecisionReason;
+      /** Optional (#82): approved decisions on other topics this candidate replaces. */
+      replaces?: string[] }
   | { v: 1; type: 'approved'; at: string; by: string; decisionId: string }
   | { v: 1; type: 'rejected'; at: string; by: string; decisionId: string; note?: string }
   | { v: 1; type: 'expired'; at: string; by: string; decisionId: string; validTo: string; note?: string } // ended, no replacement (#10)
+  // Replaced by approved decisions on other topics: one that held several, split one per decision (#82). Not deleted.
+  | { v: 1; type: 'replaced'; at: string; by: string; decisionId: string; replacedBy: string[]; validTo?: string; note?: string }
   | { v: 1; type: 'approver_added' | 'approver_removed'; at: string; by: string; name: string }
   // Which version each member runs, written once per member and version, so members on an older one are told (#1).
   | { v: 1; type: 'version_used'; at: string; by: string; version: string };
 
 export type ApproverEvent = Extract<LedgerEvent, { name: string }>;
 const isApproverEvent = (ev: LedgerEvent): ev is ApproverEvent => ev.type === 'approver_added' || ev.type === 'approver_removed';
-const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'approver_added', 'approver_removed', 'version_used']);
+const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'replaced', 'approver_added', 'approver_removed', 'version_used']);
 // A record this version cannot read (a newer Coheads wrote it). It is skipped, and noted so people are told to update.
 const NEWER = 'newer version: ';
 const WAITING = 'waiting for candidate: ';
@@ -118,6 +122,13 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     const [d] = await db.query<{ status: string }>('select status from decisions where id = $1', [ev.decisionId]);
     if (!d || d.status === 'candidate') return WAITING + ev.decisionId;
   }
+  if (ev.type === 'replaced') {
+    // It and the decisions replacing it must have arrived and been approved first.
+    const ids = [ev.decisionId, ...(Array.isArray(ev.replacedBy) ? ev.replacedBy : [])];
+    const rows = await db.query<{ id: string; status: string }>('select id, status from decisions where id = any($1::text[])', [ids]);
+    const missing = ids.find(id => !rows.some(r => r.id === id && r.status !== 'candidate'));
+    if (missing) return WAITING + missing;
+  }
   if (ev.type === 'approved' || ev.type === 'rejected') {
     // Its candidate has not arrived yet (a member's clock was ahead, or the file is still syncing). Kept as waiting:
     // when the candidate's file comes in, everything is replayed and this one applies after it.
@@ -128,13 +139,16 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     if (!projectIds.includes(ev.projectId)) return `unknown project ${ev.projectId}`;
     await propose(db, { id: ev.decisionId, at, trusted: true, projectId: ev.projectId, topicKey: ev.topicKey, label: ev.label,
       value: ev.value, validFrom: ev.validFrom, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by },
-      reason: typeof ev.reason?.text === 'string' && ev.reason.text.trim() ? { text: ev.reason.text.trim().slice(0, 300), docId: ev.reason.docId, title: ev.reason.title } : undefined });
+      reason: typeof ev.reason?.text === 'string' && ev.reason.text.trim() ? { text: ev.reason.text.trim().slice(0, 300), docId: ev.reason.docId, title: ev.reason.title } : undefined,
+      replaces: Array.isArray(ev.replaces) ? ev.replaces.filter((x): x is string => typeof x === 'string') : undefined });
   } else if (ev.type === 'approved') {
     await approve(db, ev.decisionId, ev.by, at);
   } else if (ev.type === 'rejected') {
     await reject(db, ev.decisionId, ev.by, ev.note, at);
   } else if (ev.type === 'expired') {
     await expire(db, ev.decisionId, ev.by, String(ev.validTo ?? ''), ev.note, at);
+  } else if (ev.type === 'replaced') {
+    await replace(db, ev.decisionId, ev.by, ev.replacedBy, ev.validTo, ev.note, at);
   } else if (isApproverEvent(ev)) {
     return applyApproverChange(db, root, ev, projectIds);
   } else if (ev.type === 'version_used') {
@@ -209,7 +223,8 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
  * Moves such an approval or rejection to just after its candidate; everything else keeps the time order.
  */
 export function candidatesFirst<T extends [string, LedgerEvent]>(events: T[]): T[] {
-  // What each event needs first: an approval or rejection its candidate, an end its approval.
+  // What each event needs first: an approval or rejection its candidate, an end its approval, a replacement the
+  // approvals of it and of what replaces it.
   const firstOf = (type: string) => {
     const m = new Map<string, number>();
     events.forEach(([, e], i) => { if (e.type === type && !m.has(e.decisionId)) m.set(e.decisionId, i); });
@@ -217,7 +232,8 @@ export function candidatesFirst<T extends [string, LedgerEvent]>(events: T[]): T
   };
   const proposedAt = firstOf('proposed'), approvedAt = firstOf('approved');
   const need = (e: LedgerEvent) => e.type === 'approved' || e.type === 'rejected' ? proposedAt.get(e.decisionId)
-    : e.type === 'expired' ? approvedAt.get(e.decisionId) : undefined;
+    : e.type === 'expired' ? approvedAt.get(e.decisionId)
+    : e.type === 'replaced' ? Math.max(-1, ...[e.decisionId, ...(e.replacedBy ?? [])].map(id => approvedAt.get(id) ?? -1)) : undefined;
   const after = new Map<number, T[]>();
   const out: T[] = [];
   const place = (item: T) => { out.push(item); for (const x of after.get(events.indexOf(item)) ?? []) place(x); };

@@ -11,6 +11,8 @@ export interface ProposeInput {
   validFrom?: ISODate;
   sources: SourceRef[];
   reason?: DecisionReason;
+  /** Approved decisions on other topics this one replaces (#82). */
+  replaces?: string[];
   by: SubjectRef;
   classification?: Classification;
   /** Replaying a shared-folder event: keep its id and time. */
@@ -26,7 +28,7 @@ const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
 /** Dates come back as text (`::text`) so no engine or time zone can shift them. */
 const DECISION_COLS = `id, workspace_id, project_id, topic_key, label, value, status, retired_reason,
   valid_from::text as valid_from, valid_to::text as valid_to, recorded_at, recorded_by,
-  approved_by, approved_at, sources, classification, supersedes, reason`;
+  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by`;
 
 function rowToDecision(r: any): Decision {
   return {
@@ -48,6 +50,8 @@ function rowToDecision(r: any): Decision {
     classification: r.classification,
     supersedes: r.supersedes ?? undefined,
     reason: r.reason ? parse(r.reason) : undefined,
+    replaces: r.replaces ? parse(r.replaces) : undefined,
+    replacedBy: r.replaced_by ? parse(r.replaced_by) : undefined,
   };
 }
 
@@ -73,10 +77,11 @@ export async function propose(db: Db, input: ProposeInput): Promise<Decision> {
   const at = (input.at ?? new Date()).toISOString();
   return db.tx(async tx => {
     await tx.query(
-      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason)
-       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb)`,
+      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason, replaces)
+       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb)`,
       [id, p.workspace_id, input.projectId, input.topicKey, input.label, json(input.value), input.validFrom ?? null,
-       json(input.by), json(input.sources), input.classification ?? p.default_classification, at, input.reason?.text ? json(input.reason) : null],
+       json(input.by), json(input.sources), input.classification ?? p.default_classification, at, input.reason?.text ? json(input.reason) : null,
+       input.replaces?.length ? json(input.replaces) : null],
     );
     await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1, $2, $3::jsonb, 'proposed')`, [id, at, json(input.by)]);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [id]);
@@ -111,6 +116,7 @@ export async function approve(db: Db, decisionId: string, approverId: string, at
       [decisionId, by, at.toISOString(), validFrom, prev ? prev.id : null],
     );
     await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1,$2,$3::jsonb,'approved')`, [decisionId, at.toISOString(), by]);
+    for (const rid of parse(cand.replaces) ?? []) await settleReplaced(tx, rid, at, by);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [decisionId]);
     return rowToDecision(row);
   });
@@ -124,6 +130,53 @@ export async function reject(db: Db, decisionId: string, approverId: string, not
     await tx.query(`update decisions set status = 'rejected' where id = $1`, [decisionId]);
     await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'rejected',$4)`,
       [decisionId, at.toISOString(), json({ type: 'user', id: approverId }), note ?? null]);
+    const [r] = await tx.query('select replaces from decisions where id = $1', [decisionId]);
+    for (const rid of parse(r?.replaces) ?? []) await settleReplaced(tx, rid, at, json({ type: 'user', id: approverId }));
+  });
+}
+
+/**
+ * A decision that candidates replace (a・b・c, with a', c' and not-b each naming it) is retired once none of them is
+ * still waiting and at least one was approved: until then a, b and c all hold, so approving not-b alone never drops a
+ * and c (#82). It ends on the latest start day of the approved ones.
+ */
+async function settleReplaced(tx: Db, rid: string, at: Date, by: string) {
+  const [d] = await tx.query(`select status from decisions where id = $1`, [rid]);
+  if (d?.status !== 'approved') return;
+  const naming = await tx.query<{ id: string; status: string; valid_from: string | null }>(
+    `select id, status, valid_from::text as valid_from from decisions where replaces @> $1::jsonb`, [json([rid])]);
+  if (naming.some(n => n.status === 'candidate' || n.status === 'on_hold')) return;
+  const approved = naming.filter(n => n.status === 'approved' || n.status === 'retired');
+  if (!approved.length) return;
+  const validTo = approved.map(n => n.valid_from ?? localDate(at)).sort().at(-1)!;
+  await retireAsReplaced(tx, rid, approved.map(n => n.id), validTo, at, by);
+}
+
+async function retireAsReplaced(tx: Db, rid: string, replacedBy: string[], validTo: string, at: Date, by: string, note?: string) {
+  await tx.query(`update decisions set status = 'retired', retired_reason = 'superseded', valid_to = $2::date, replaced_by = $3::jsonb where id = $1`,
+    [rid, validTo, json(replacedBy)]);
+  await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'retired',$4)`,
+    [rid, at.toISOString(), by, note ?? `superseded by ${replacedBy.join(',')}`]);
+}
+
+/**
+ * Replace an approved decision by approved decisions on other topics: one that held several decisions, split into one
+ * per decision (#82). It is not deleted; it is retired as superseded on `validTo` (default: the latest start day of
+ * the replacing ones) and keeps pointing at them. Approvers only.
+ */
+export async function replace(db: Db, decisionId: string, approverId: string, replacedBy: string[], validTo?: ISODate, note?: string, at: Date = new Date()) {
+  if (!replacedBy.length) throw new Error('nothing to replace it with');
+  return db.tx(async tx => {
+    const [d] = await tx.query('select project_id, status from decisions where id = $1 for update', [decisionId]);
+    if (!d || d.status !== 'approved') throw new Error('only approved decisions can be replaced');
+    if (!(await can(tx, approverId, 'approver', d.project_id))) throw new Error('forbidden: not an approver of the project');
+    const by = await tx.query<{ id: string; project_id: string; status: string; valid_from: string | null }>(
+      `select id, project_id, status, valid_from::text as valid_from from decisions where id = any($1::text[])`, [replacedBy]);
+    if (by.length !== replacedBy.length || by.some(b => b.project_id !== d.project_id || b.status !== 'approved')) {
+      throw new Error('it can only be replaced by approved decisions of the same project');
+    }
+    const end = validTo ?? by.map(b => b.valid_from ?? localDate(at)).sort().at(-1)!;
+    await retireAsReplaced(tx, decisionId, replacedBy, end, at, json({ type: 'user', id: approverId }), note);
   });
 }
 

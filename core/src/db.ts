@@ -117,6 +117,10 @@ export async function migrate(db: Db) {
     );
     -- Why the decision was made, and where that is written (SC-30). Added after the first stores were made.
     alter table decisions add column if not exists reason jsonb;
+    -- A candidate may replace approved decisions on other topics; a decision that held several, split one per
+    -- candidate, is replaced by all of them (#82).
+    alter table decisions add column if not exists replaces jsonb;
+    alter table decisions add column if not exists replaced_by jsonb;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,
