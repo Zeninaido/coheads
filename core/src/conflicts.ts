@@ -6,9 +6,10 @@ import { moneyAmounts, normalize } from './normalize';
 import { CLASSIFICATION_ORDER, type Classification, type Decision, type OpenItem } from './types';
 
 export type MentionSignal = 'decided' | 'undecided' | 'old' | 'quoted';
-export interface MoneyMention { amount: number; docId: string; title: string; updatedAt: string; line: string; signal?: MentionSignal }
+export interface MoneyMention { amount: number; docId: string; title: string; updatedAt: string; line: string; signal?: MentionSignal; topic: MoneyTopic }
 export interface MoneyConflict {
-  label: string; // what the amounts are about (v0: prices and quotes)
+  label: string; // what the amounts are about (金額（価格・見積）, 金額（保守料）, ...)
+  topic: MoneyTopic;
   values: { amount: number; mentions: MoneyMention[] }[];
   latest: MoneyMention; // the newest document that states an amount
   /** When the newest statement says the amount was decided, a ready-made candidate the user can record with one yes. */
@@ -36,6 +37,20 @@ const DECIDED = /承認|決定|確定|改定する|合意/;
 // what the team decided, so it is never the newest statement, never a candidate.
 const QUOTED = /^>|ご提示(いただ|頂)|ご提案(いただ|頂)|お見積(り)?(いただ|頂)|ご案内(いただ|頂)|と伺|とのこと|と聞いて/;
 
+// What an amount is for (#9). Amounts for different things (the monthly price and the maintenance fee) are not a
+// disagreement. Read from the clause the amount sits in, then from the line above (a heading); anything else is the price.
+export type MoneyTopic = 'price' | 'maintenance' | 'initial' | 'expenses';
+const TOPICS: [MoneyTopic, RegExp, string][] = [
+  ['maintenance', /保守|サポート料|サポート費|運用費|運用料/, '保守料'],
+  ['initial', /初期費用|導入費|構築費|設定費|初期/, '初期費用'],
+  ['expenses', /交通費|出張費|旅費|経費|実費/, '経費'],
+];
+const TOPIC_LABEL: Record<MoneyTopic, string> = { price: '価格', maintenance: '保守料', initial: '初期費用', expenses: '経費' };
+const topicIn = (text: string): MoneyTopic | undefined => TOPICS.find(([, re]) => re.test(text))?.[0];
+/** The topic of a decision or a line, by its words (price when nothing else is named). */
+export const moneyTopicOf = (text: string): MoneyTopic => topicIn(text) ?? 'price';
+export const moneyTopicLabel = (t: MoneyTopic) => TOPIC_LABEL[t];
+
 function signalOf(line: string): MentionSignal | undefined {
   if (QUOTED.test(line)) return 'quoted';
   if (UNDECIDED.test(line)) return 'undecided';
@@ -50,11 +65,14 @@ export function moneyMentions(doc: { id: string; title: string; updated_at: stri
   const out: MoneyMention[] = [];
   lines.forEach((raw, i) => {
     const line = raw.trim();
-    const amounts = moneyAmounts(normalize(line, aliases));
-    if (!amounts.length) return;
+    if (!moneyAmounts(normalize(line, aliases)).length) return;
     if (!PRICE.test(line) && !PRICE.test(lines[i - 1] ?? '')) return;
-    for (const amount of amounts) {
-      out.push({ amount, docId: `doc:${doc.id}`, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString().slice(0, 10), line: line.replace(/^[-#*\s]+/, ''), signal: signalOf(line) });
+    const above = topicIn(lines[i - 1] ?? '');
+    for (const clause of line.split(/[。、；;]/)) {
+      const topic = topicIn(clause) ?? above ?? 'price';
+      for (const amount of moneyAmounts(normalize(clause, aliases))) {
+        out.push({ amount, docId: `doc:${doc.id}`, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString().slice(0, 10), line: line.replace(/^[-#*\s]+/, ''), signal: signalOf(line), topic });
+      }
     }
   });
   return out;
@@ -69,22 +87,33 @@ async function projectDocs(db: Db, projectId: string, ceiling: Classification): 
     [projectId, allowed]);
 }
 
-/** Disagreeing amounts across a project's documents (within the destination's ceiling). Undefined when they agree. */
-export async function findMoneyConflict(db: Db, projectId: string, ceiling: Classification, aliases: Record<string, string>): Promise<MoneyConflict | undefined> {
+/**
+ * Disagreeing amounts across a project's documents (within the destination's ceiling), one per topic that has two or
+ * more amounts, newest first. Topics in `skip` (the team already approved an amount for them) are left out.
+ */
+export async function findMoneyConflicts(db: Db, projectId: string, ceiling: Classification, aliases: Record<string, string>, skip: Set<MoneyTopic> = new Set()): Promise<MoneyConflict[]> {
   const docs = await projectDocs(db, projectId, ceiling);
-  const mentions = docs.flatMap(d => moneyMentions(d, aliases));
-  const byAmount = new Map<number, MoneyMention[]>();
-  for (const m of mentions) byAmount.set(m.amount, [...(byAmount.get(m.amount) ?? []), m]);
-  if (byAmount.size < 2) return undefined;
+  const all = docs.flatMap(d => moneyMentions(d, aliases));
   const latestOf = (ms: MoneyMention[]) => ms.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
-  const values = [...byAmount.entries()]
-    .map(([amount, ms]) => ({ amount, mentions: ms.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }))
-    .sort((a, b) => latestOf(b.mentions).updatedAt.localeCompare(latestOf(a.mentions).updatedAt));
-  // The newest statement, preferring one that is not about an old value or quoted from someone else.
-  const fresh = mentions.filter(m => m.signal !== 'old' && m.signal !== 'quoted');
-  const latest = latestOf(fresh.length ? fresh : mentions);
-  const source = latest.signal === 'decided' ? docs.find(d => `doc:${d.id}` === latest.docId) : undefined;
-  return { label: '金額（価格・見積）', values, latest, draft: source ? candidateDraft(projectId, latest, source.body) : undefined };
+  const out: MoneyConflict[] = [];
+  for (const topic of new Set(all.map(m => m.topic))) {
+    if (skip.has(topic)) continue;
+    const mentions = all.filter(m => m.topic === topic);
+    const byAmount = new Map<number, MoneyMention[]>();
+    for (const m of mentions) byAmount.set(m.amount, [...(byAmount.get(m.amount) ?? []), m]);
+    if (byAmount.size < 2) continue;
+    const values = [...byAmount.entries()]
+      .map(([amount, ms]) => ({ amount, mentions: ms.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }))
+      .sort((a, b) => latestOf(b.mentions).updatedAt.localeCompare(latestOf(a.mentions).updatedAt));
+    // The newest statement, preferring one that is not about an old value or quoted from someone else.
+    const fresh = mentions.filter(m => m.signal !== 'old' && m.signal !== 'quoted');
+    const latest = latestOf(fresh.length ? fresh : mentions);
+    const source = latest.signal === 'decided' ? docs.find(d => `doc:${d.id}` === latest.docId) : undefined;
+    const label = topic === 'price' ? '金額（価格・見積）' : `金額（${TOPIC_LABEL[topic]}）`;
+    const draft = source ? candidateDraft(projectId, latest, source.body) : undefined;
+    out.push({ label, topic, values, latest, draft: draft && topic !== 'price' ? { ...draft, label: TOPIC_LABEL[topic] } : draft });
+  }
+  return out.sort((a, b) => b.latest.updatedAt.localeCompare(a.latest.updatedAt));
 }
 
 const pad = (n: string) => n.padStart(2, '0');

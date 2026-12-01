@@ -213,7 +213,8 @@ interface Annotation {
 
 ```ts
 interface MoneyConflict {
-  label: string;                                    // 例 "金額（価格・見積）"
+  label: string;                                    // 例 "金額（価格・見積）"、"金額（保守料）"
+  topic: MoneyTopic;                                // 話題ごとに1つ。承認済みの金額がある話題は出さない（SC-41）
   values: { amount: number; mentions: MoneyMention[] }[];
   latest: MoneyMention;                             // 最も新しい記載（旧い値としての記載を除く）
   draft?: CandidateDraft;                           // 最も新しい記載が「決定」なら、候補の下書き
@@ -225,8 +226,11 @@ interface MoneyMention {
   title: string;
   updatedAt: ISODate;
   line: string;        // 金額が書かれた行
-  signal?: 'decided' | 'undecided' | 'old';  // 書きぶり
+  signal?: 'decided' | 'undecided' | 'old' | 'quoted';  // 書きぶり
+  topic: MoneyTopic;   // 金額が書かれた句の話題（なければ上の行＝見出しの話題、それもなければ price）
 }
+
+type MoneyTopic = 'price' | 'maintenance' | 'initial' | 'expenses';  // 価格／保守料／初期費用／経費（SC-41）
 
 interface CandidateDraft {
   projectId: string;
