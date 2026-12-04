@@ -433,8 +433,8 @@ async function logView(): Promise<string> {
 
 // ---- 新しい版 ----
 
-const RELEASES = 'https://github.com/Zeninaido/coheads/releases/latest';
-const LATEST_API = 'https://api.github.com/repos/Zeninaido/coheads/releases/latest';
+const RELEASES = 'https://github.com/walkon-jp/coheads/releases/latest';
+const LATEST_API = 'https://api.github.com/repos/walkon-jp/coheads/releases/latest';
 
 async function updateView(): Promise<string> {
   const versions = FOLDER ? await withStore(db => memberVersions(db)) : [];
