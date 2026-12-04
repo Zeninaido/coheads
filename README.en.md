@@ -2,7 +2,7 @@
 
 [日本語](README.md)
 
-> **Work in progress.** We plan the official release at milestone M3; until then the design will change. **Please do not use it for real work yet.** To try it, use the demo data or documents made for testing.
+> **Released as milestone M3 (0.6.0).** What we have not checked yet (such as Windows on a real machine) is listed below. Before using it with real work documents, try it first with the demo data or documents made for testing.
 
 Coheads turns your decisions and their history into one shared head that any AI can use. You can share it with your team too.
 
