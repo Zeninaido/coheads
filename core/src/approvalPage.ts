@@ -1,5 +1,6 @@
 // A small approval page on this computer (http://127.0.0.1:4319), started by the MCP server. No terminal needed.
-// Tabs: candidates to approve, who may approve, text to paste into other AIs, what reached the AI, how to stop.
+// Tabs: candidates to approve, current decisions, notes (keep anything, find it by meaning), who may approve, text to
+// paste into other AIs, what reached the AI, how to stop.
 // People approve or reject candidates here; the AI can only propose them. Nothing here names the tools or the
 // product (only the browser tab title does), so the page reads as "the team's records".
 import { randomBytes } from 'node:crypto';
@@ -11,6 +12,10 @@ import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { approve, expire, localDate, propose, reject } from './ledger';
+import { getEmbedder } from './embed';
+import { noteContent, searchMemory, type MemoryHit } from './memory';
+import { writeNote } from './notes';
+import { severalDecisions } from './oneDecision';
 import { renderCopyText, renderPasteText } from './renderers/copyText';
 import type { Classification } from './types';
 import { allowedProjectIds, can } from './permissions';
@@ -46,6 +51,7 @@ function friendly(e: unknown): string {
 const TABS = [
   ['/', '承認待ち'],
   ['/current', '現行の決定'],
+  ['/memory', 'メモと検索'],
   ['/team', '承認する人'],
   ['/copy', 'ほかの AI に貼る'],
   ['/log', 'AI に渡したもの'],
@@ -63,6 +69,7 @@ body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0
 h1{font-size:20px;margin:16px 0 4px}h2{font-size:16px;margin:24px 0 6px}
 nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #ddd} label.pick{font-size:13px;color:#356;margin-right:6px;white-space:nowrap}
 nav a{padding:6px 12px;color:#356;text-decoration:none;border-radius:6px 6px 0 0}nav a.on{background:#356;color:#fff}
+textarea.memo-in{height:72px;font-family:inherit;font-size:14px}.old{color:#a33;font-weight:bold}details{margin-top:6px}details input[type=text]{width:100%;box-sizing:border-box;margin:2px 0 6px}
 ul.cards{padding:0}ul.cards>li{list-style:none;border:1px solid #ddd;border-radius:8px;padding:12px 14px;margin:10px 0}
 .t{font-size:16px}.m{color:#666;font-size:13px;margin:4px 0 8px}
 button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #2a6;background:#2a6;color:#fff;cursor:pointer}
@@ -524,6 +531,136 @@ async function hookContext(user: string, prompt: string): Promise<string | undef
   });
 }
 
+// ---- メモと検索（1人の頭、SC-48） ----
+// The second brain without going through an AI: keep anything at once (no approval, no checking), find it again by
+// meaning, see which results later decisions have overtaken, and raise one note as a candidate decision (one decision
+// per candidate, #82). Searching here sends nothing to an AI, so it is not in 「AI に渡したもの」.
+
+/** Projects this person may keep notes in: the folder's projects they are a member or approver of. */
+async function notableProjects(db: Db, user: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const id of folderProjectIds()) if ((await can(db, user, 'member', id)) || (await can(db, user, 'approver', id))) out.push(id);
+  return out;
+}
+
+const isNote = (docId: string) => docId.includes('-メモ-');
+
+function proposeForm(projectId: string, docId: string, snippet: string): string {
+  const draft = snippet.replace(/^［[^］]{1,10}］/, '').slice(0, 120);
+  return `<details><summary>決め事の候補にする</summary>
+<form method="post" action="/memory/propose">${tokenField}<input type="hidden" name="project" value="${esc(projectId)}"><input type="hidden" name="doc" value="${esc(docId)}">
+<label class="note">論点の名前（例：ChatGPT 対応、提案価格）</label><input type="text" name="label" required maxlength="40">
+<label class="note">決め事（1つだけ。2つ以上なら、1つずつ候補にする）</label><input type="text" name="text" required maxlength="300" value="${esc(draft)}">
+<label class="note">理由（メモに書いてあれば。なければ空のまま）</label><input type="text" name="reason" maxlength="300">
+<button>候補にする</button> <span class="note">承認されるまで決め事にはなりません。</span></form></details>`;
+}
+
+function hitCard(h: MemoryHit, canPropose: boolean): string {
+  const marks = h.old.map(o => `<br><span class="old">旧い：</span>${esc(o)}`).join('');
+  return `<li><div class="t">${h.old.length ? '<span class="old">［旧い］</span>' : ''}${esc(h.title)}</div>
+<div class="m">${esc(h.date)}／${esc(h.projectId)}／${isNote(h.docId) ? 'メモ' : '資料'}</div>
+<div>${esc(h.snippet)}${marks}</div>${canPropose ? proposeForm(h.projectId, h.docId, h.snippet) : ''}</li>`;
+}
+
+async function memoryView(user: string, opts: { q?: string; project?: string; related?: { text: string; except: string } } = {}): Promise<string> {
+  const q = opts.q?.trim().slice(0, 300);
+  const embedder = await getEmbedder(BASE_DATA_DIR);
+  const { projects, writable, found, byMeaning, recent, related } = await withStore(async db => {
+    const projects = await allowedProjectIds(db, user);
+    const writable = await notableProjects(db, user);
+    const ceiling = COPY_DESTINATION.ceiling;
+    const found = q ? await searchMemory(db, { query: q, projectIds: projects, ceiling, limit: 10 }, embedder) : undefined;
+    const related = opts.related
+      ? (await searchMemory(db, { query: opts.related.text, projectIds: projects, ceiling, limit: 4 }, embedder)).hits.filter(h => h.docId !== opts.related!.except).slice(0, 3)
+      : [];
+    const recent = q ? [] : await db.query<{ id: string; project_id: string; title: string; body: string; updated_at: string }>(
+      `select id, project_id, title, body, updated_at from documents where project_id = any($1::text[]) and id like '%-メモ-%' order by updated_at desc limit 15`, [projects]);
+    return { projects, writable, found, byMeaning: !!embedder, recent, related };
+  });
+  const chosen = opts.project && writable.includes(opts.project) ? opts.project : writable[0];
+  const options = writable.map(p => `<option value="${esc(p)}"${p === chosen ? ' selected' : ''}>${esc(p)}</option>`).join('');
+  const jot = !FOLDER
+    ? '<p class="note">メモを残すには、拡張機能の設定で資料フォルダを選んでください（いまはデモの資料を表示しています）。</p>'
+    : writable.length
+      ? `<form method="post" action="/memory/keep">${tokenField}
+<textarea class="memo-in" name="text" required maxlength="4000" placeholder="思いつき、学んだこと、会話の断片、資料の要点など、何でも"></textarea>
+<select name="project">${options}</select> <select name="kind"><option>メモ</option><option>思いつき</option><option>学び</option><option>資料の要点</option></select> <button>残す</button>
+<span class="note">確認なしで、すぐ案件のフォルダに日付つきで残ります。決め事にはなりません。</span></form>`
+      : '<p class="note">メモを残せる案件がありません（案件のメンバーか承認する人になると残せます）。</p>';
+  const notReady = byMeaning ? '' : '<p class="warn">意味で探す準備中です（初めて使うときに、このパソコンに約120MBのモデルを取ってきます）。いまは言葉の一致で探しています。</p>';
+  const canPropose = (pid: string) => writable.includes(pid) || projects.includes(pid);
+  let results = '';
+  if (found) {
+    results = `<h2>「${esc(q)}」で見つかったもの</h2>${notReady}
+${found.hits.length ? `<ul class="cards">${found.hits.map(h => hitCard(h, canPropose(h.projectId))).join('')}</ul>` : '<p>見つかりませんでした。</p>'}
+${found.hits.some(h => h.old.length) ? '<p class="note">［旧い］は、そのあとの決め事で古くなったものです。今の決め事は、付いている説明と「現行の決定」のタブにあります。</p>' : ''}`;
+  } else {
+    const cards = recent.map(r => {
+      const gist = noteContent(r.body).replace(/\s+/g, ' ').slice(0, 160);
+      return `<li><div class="t">${esc(r.title)}</div><div class="m">${esc(localDate(new Date(r.updated_at)))}／${esc(r.project_id)}</div><div>${esc(gist)}</div>
+${canPropose(r.project_id) ? proposeForm(r.project_id, `doc:${r.id}`, gist) : ''}</li>`;
+    }).join('');
+    results = `<h2>最近残したメモ</h2>${cards ? `<ul class="cards">${cards}</ul>` : '<p>まだメモはありません。</p>'}`;
+  }
+  const near = related.length
+    ? `<h2>前に残した、近いもの</h2>${notReady}<ul class="cards">${related.map(h => hitCard(h, canPropose(h.projectId))).join('')}</ul>`
+    : '';
+  return `<h1>メモと検索</h1>
+<p class="note">あなたの頭の置き場です。何でも承認なしで残せて、言葉が違っても意味で探せます。探した結果のうち、あとの決め事で古くなったものには［旧い］が付きます。AI に頼んでも同じメモを残したり探したりできます。</p>
+${jot}
+${near}
+<form method="get" action="/memory"><input type="text" name="q" value="${esc(q ?? '')}" placeholder="探したいこと（例：ChatGPT ではどう使う？）" style="width:70%"> <button>探す</button></form>
+${results}`;
+}
+
+async function jotFromPage(user: string, project: string, text: string, kind: string): Promise<{ msg: string; docId?: string }> {
+  if (!FOLDER) return { msg: 'メモを残すには、資料フォルダを選んでください。' };
+  const body = text.replace(/\r\n/g, '\n').trim();
+  if (!body) return { msg: '残す内容が空です。' };
+  const k = ['メモ', '思いつき', '学び', '資料の要点'].includes(kind) ? kind : 'メモ';
+  return withStore(async (db, folder) => {
+    if (!(await notableProjects(db, user)).includes(project)) return { msg: `「${project}」にはメモを残せません。案件を選び直してください。` };
+    const first = body.split('\n')[0].replace(/\s+/g, ' ').trim();
+    const title = `［${k}］${first.slice(0, 30)}${first.length > 30 || body.includes('\n') ? '…' : ''}`;
+    const saved = writeNote(FOLDER!, { projectId: project, title, body, by: user });
+    await folder.ingest();
+    const [doc] = await db.query<{ id: string }>(`select id from documents where project_id = $1 and id like $2 order by updated_at desc limit 1`,
+      [project, `%${saved.relative.split('/').pop()!.replace(/\.md$/, '')}%`]);
+    return { msg: `残しました（${saved.relative}）。決め事ではありません。`, docId: doc ? `doc:${doc.id}` : undefined };
+  });
+}
+
+async function proposeFromMemo(user: string, f: URLSearchParams): Promise<string> {
+  const projectId = f.get('project') ?? '';
+  const docId = f.get('doc') ?? '';
+  const label = (f.get('label') ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const text = (f.get('text') ?? '').trim().slice(0, 300);
+  const reason = (f.get('reason') ?? '').trim().slice(0, 300);
+  if (!label || !text) return '論点の名前と決め事を入れてください。';
+  const several = severalDecisions(label, text);
+  if (several) return `候補にしていません。1件に複数の決め事が入っています（${several}）。1つずつ候補にしてください。`;
+  return withStore(async db => {
+    if (!(await can(db, user, 'member', projectId)) && !(await can(db, user, 'approver', projectId))) return 'この案件に候補を出す権限がありません。';
+    const [doc] = await db.query<{ title: string; updated_at: string }>('select title, updated_at from documents where id = $1 and project_id = $2', [docId.replace(/^doc:/, ''), projectId]);
+    if (!doc) return 'そのメモは見つかりませんでした。';
+    const topicKey = label === '提案価格' ? 'proposal.price' : `topic.${label}`;
+    const [same] = await db.query<{ label: string; value: any }>(`select label, value from decisions where project_id = $1 and status = 'approved' and topic_key = $2`, [projectId, topicKey]);
+    if (same && severalDecisions(same.label, parse(same.value)?.text ?? '')) {
+      return `候補にしていません。同じ論点の現行の決定「${same.label}」には複数の決め事が入っていて、置き換えると変えない決め事まで旧くなります。別の論点の名前で候補にしてください。`;
+    }
+    const fields = {
+      projectId, topicKey, label,
+      value: { type: 'text' as const, text },
+      sources: [{ adapterId: 'folder', uri: docId, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString() }],
+      ...(reason ? { reason: { text: reason, docId, title: doc.title } } : {}),
+    };
+    const id = randomUUID();
+    if (FOLDER) await recordAndApply(db, FOLDER, { v: 1, type: 'proposed', at: new Date().toISOString(), by: user, decisionId: id, ...fields } as any, folderProjectIds());
+    else await propose(db, { ...fields, id, by: { type: 'user', id: user } } as any);
+    return `「${label}：${text}」を候補にしました。「承認待ち」で承認すると、決め事になります${same ? `（いまの「${same.label}」と置き換わります）` : ''}。`;
+  });
+}
+
 // ---- サーバー ----
 
 const html = (res: ServerResponse, body: string) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
@@ -565,6 +702,17 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
           const msg = await act(() => endDecision(user, f.get('id') ?? '', f.get('date') ?? ''));
           return html(res, shell(user, '/current', await currentView(user), msg));
         }
+        if (url.pathname === '/memory/keep') {
+          const project = f.get('project') ?? '';
+          const text = f.get('text') ?? '';
+          let done: { msg: string; docId?: string };
+          try { done = await jotFromPage(user, project, text, f.get('kind') ?? ''); } catch (e) { done = { msg: friendly(e) }; }
+          return html(res, shell(user, '/memory', await memoryView(user, { project, related: done.docId ? { text, except: done.docId } : undefined }), done.msg));
+        }
+        if (url.pathname === '/memory/propose') {
+          const msg = await act(() => proposeFromMemo(user, f));
+          return html(res, shell(user, '/memory', await memoryView(user, { project: f.get('project') ?? undefined }), msg));
+        }
         if (url.pathname === '/team') {
           const msg = await act(() => changeTeam(user, f.get('do') ?? '', f.get('name') ?? ''));
           return html(res, shell(user, '/team', await teamView(user), msg));
@@ -578,6 +726,7 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
       }
       switch (url.pathname) {
         case '/current': return html(res, shell(user, '/current', await currentView(user)));
+        case '/memory': return html(res, shell(user, '/memory', await memoryView(user, { q: url.searchParams.get('q') ?? undefined, project: url.searchParams.get('project') ?? undefined })));
         case '/team': return html(res, shell(user, '/team', await teamView(user)));
         case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined)));
         case '/log': return html(res, shell(user, '/log', await logView()));
