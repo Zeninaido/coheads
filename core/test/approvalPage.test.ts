@@ -39,7 +39,7 @@ afterAll(() => { child?.kill(); });
 
 describe('approval page', () => {
   test('every tab opens, and none names the product, the ledger or a tool (except the browser tab title and the extension list)', async () => {
-    for (const path of ['/', '/current', '/team', '/copy', '/log', '/update', '/data', '/copy?project=A社']) {
+    for (const path of ['/', '/current', '/memory', '/team', '/copy', '/log', '/update', '/data', '/copy?project=A社']) {
       const html = await get(path);
       expect(html).toContain('<nav>');
       expect(visible(html)).not.toMatch(/Coheads|台帳|get_context|propose_decision|team\.json|hook/);

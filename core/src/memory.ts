@@ -39,7 +39,8 @@ interface Row { id: string; project_id: string; title: string; body: string; bod
 // What a note says, without its heading and the lines every note carries (who kept it, "this is a record, not a
 // decision"). Those lines are the same in every note and are about decisions, so left in they pull every note toward
 // the decisions about decisions and drown what the note is about (#76).
-const content = (body: string) => body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\n{2,}/g, '\n').trim();
+export const noteContent = (body: string) => body.replace(/^#.*$/gm, '').replace(/^- (残した人|このメモは記録で).*$/gm, '').replace(/\n{2,}/g, '\n').trim();
+const content = noteContent;
 export const passage = (r: { title?: string | null; body: string }) => `${r.title ?? ''}\n${content(r.body)}`.slice(0, 1200);
 const stampOf = (r: Row) => createHash('sha1').update(passage(r)).digest('hex').slice(0, 16);
 const day = (iso?: string) => (iso ? localDate(new Date(iso)) : '');
