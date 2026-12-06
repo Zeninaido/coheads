@@ -1,0 +1,26 @@
+<!doctype html><html lang=ja><head><meta charset=utf-8><link rel=stylesheet href=base.css></head><body><div class=wrap>
+<div class=kicker>Coheads のしくみ</div>
+<h1>AI が書く前に、「いま有効な決め事」を渡す</h1>
+<div class=lead>例：A社への見積メールを AI に頼む（デモの架空データ）</div>
+<div class=cols>
+<div class=col><div class=step>① 資料には古い値が残っている</div><div class=card>
+<h3>A社向け 新サービス提案書 v1</h3><div class=meta>資料フォルダ／2026-10-28</div>
+<div class=quote>月額 100,000円（税別）</div>
+<div class=meta style="margin-top:14px">そのまま AI に読ませると、この値で見積を書いてしまう。</div>
+</div></div>
+<div class=arrow>→</div>
+<div class=col><div class=step>② 決め事は承認日と有効期間つきで持つ</div><div class=card>
+<div class=d><span class="b ok">現行</span><span><span class=v>月額 120,000円</span><span class=when>11/24 から有効（11/24 承認）</span></span></div>
+<div class="d old"><span class="b old">失効</span><span><span class=v>月額 100,000円</span><span class=when>11/24 に失効</span></span></div>
+<div class=d><span class="b wait">承認待ち</span><span><span class=v>月額 130,000円</span><span class=when>候補。人が承認ページで決める</span></span></div>
+</div></div>
+<div class=arrow>→</div>
+<div class=col><div class=step>③ AI が書く前に受け取る文面（抜粋）</div><div class="card pack">
+<p class=g>現行の決定：提案価格 月額120,000円（税別）／2026-11-24から有効</p>
+<p class=r>※ この文書の提案価格100,000円は現行ではない。</p>
+<p class=r>提案価格の月額130,000円（税別）は未承認の候補。現行として扱わない</p>
+<p class=r>納期は未確定。確定事項として書かない</p>
+</div></div>
+</div>
+<div class=foot>③は v0.5.0 のコアが、架空の A社のデモデータに対して実際に出した文面からの抜粋（AI の返答そのものではない）。AI がこれに従うかは、場面ごとに決まった回数で評価している（eval/behavior）。</div>
+</div></body></html>

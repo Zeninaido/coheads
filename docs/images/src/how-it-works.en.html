@@ -1,0 +1,26 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><link rel=stylesheet href=base.css><style>body{word-break:normal}</style></head><body><div class=wrap>
+<div class=kicker>How Coheads works</div>
+<h1>Before the AI writes, give it the decisions that are current</h1>
+<div class=lead>Example: asking an AI for a quote email to Company A (fictional demo data)</div>
+<div class=cols>
+<div class=col><div class=step>① Documents keep old values</div><div class=card>
+<h3>Proposal for Company A, v1</h3><div class=meta>documents folder / 2026-10-28</div>
+<div class=quote>¥100,000 / month (excl. tax)</div>
+<div class=meta style="margin-top:14px">Read as is, the AI quotes this price.</div>
+</div></div>
+<div class=arrow>→</div>
+<div class=col><div class=step>② Decisions have dates and a status</div><div class=card>
+<div class=d><span class="b ok">CURRENT</span><span><span class=v>¥120,000 / month</span><span class=when>valid from 11/24 (approved 11/24)</span></span></div>
+<div class="d old"><span class="b old">EXPIRED</span><span><span class=v>¥100,000 / month</span><span class=when>expired 11/24</span></span></div>
+<div class=d><span class="b wait">PENDING</span><span><span class=v>¥130,000 / month</span><span class=when>candidate; a person decides on the approval page</span></span></div>
+</div></div>
+<div class=arrow>→</div>
+<div class=col><div class=step>③ What the AI receives before writing</div><div class="card pack">
+<p class=g>Current decision: proposal price ¥120,000/month (excl. tax), valid from 2026-11-24</p>
+<p class=r>Note: the ¥100,000 in this document is not current.</p>
+<p class=r>¥130,000/month is an unapproved candidate. Do not treat it as current.</p>
+<p class=r>Delivery date is not settled. Do not write it as settled.</p>
+</div></div>
+</div>
+<div class=foot>③ is translated from the Japanese text the v0.5.0 core actually produced for the fictional Company A demo data (not the AI's reply). Whether the AI follows it is evaluated a fixed number of times per scene (eval/behavior).</div>
+</div></body></html>

@@ -6,12 +6,29 @@
 
 Coheads turns your decisions and their history into one shared head that any AI can use. You can share it with your team too.
 
-Decisions are recorded with the date they were approved and the period they apply to. Ideas, lessons and the gist of documents can be jotted down in one line, with no approval. Later you can search them by meaning, even in different words, and anything a later decision has made out of date comes back marked "old". Ask an AI to write a quote email and it may use a price from an old proposal or email. Coheads gives the AI your team's approved decisions before it writes. Old values in your documents are marked "not current".
+![Before the AI writes, give it the decisions that are current. Documents keep old values, but from decisions with an approval date and validity the AI receives the current value and a "not current" note](docs/images/how-it-works.en.png)
+
+## The problem it solves
+
+Ask an AI to write a quote email and it may use a price from an old proposal or email. Old documents stay around, and nothing in them tells you which decision is current.
+
+Coheads records decisions **with the date they were approved and the period they apply to**, and gives the AI the decisions that are current before it writes. Old values in your documents get a "not current" note, and pending or open items are not treated as settled. Ideas, lessons and the gist of documents can be jotted down in one line, with no approval, and found later by meaning, even in different words. Anything a later decision has made out of date comes back marked "old".
+
+## Technical highlights
+
+- **An MCP server that installs without a terminal.** The server is written in TypeScript ([MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)) and shipped as a single Claude Desktop extension (`.mcpb`). A plugin with skills and hooks covers Cowork and Claude Code.
+- **A decision ledger that never deletes.** Decisions move from candidate to approved to expired, and a replaced decision stays with the date it expired. So it can answer "what was it before?" and "when did it change?". The AI only proposes candidates; a person approves them on an approval page served on their own computer.
+- **Search that runs entirely on your computer.** The database is PostgreSQL running in WebAssembly ([PGlite](https://github.com/electric-sql/pglite)). The model for search by meaning (multilingual-e5-small) runs on onnxruntime's WebAssembly build, so the package has no native binaries and is the same for Mac and Windows. On 30 Japanese questions that mostly paraphrase the documents, adding meaning to word search raised correct first hits from 13 to 19 and top-3 hits from 24 to 28 ([eval/search](eval/search/README.md), Japanese).
+- **AI behavior is measured over repeated runs.** 18 scenes (for example, "does it write with an old price?") are run a fixed number of times each, with realistic decoys in place (old emails, drive files, past chats), and each version gets a pass or fail ([eval/behavior](eval/behavior/README.md), results per version in `eval/behavior/results/`, Japanese).
+- **Compared with other tools, including where it is not needed.** Asked the same questions as AI memory and CLAUDE.md, only Coheads could say what an overturned decision used to be and when it changed; for code procedures, a plain file was enough, and that is written down too ([comparison](docs/verification/memory-comparison/README.md), Japanese).
+- **Design changes are recorded.** Every change to the spec gets an SC number with what changed, why, and what it was based on ([docs/spec-changes.md](docs/spec-changes.md), Japanese). CI runs on Ubuntu and Windows.
+
+## Overview
 
 - Works with: Claude Desktop (chat, Cowork) and Claude Code. For ChatGPT and others, paste a summary from the approval page.
 - Setup: install one Claude Desktop extension, then choose a documents folder and your name. No terminal needed.
 - Data: stays on your computer. The small model used for search by meaning (about 120 MB) is downloaded from Hugging Face the first time it is used (nothing is sent). For a team, the decision records live in a shared folder (Google Drive and the like).
-- Made by WalkOn (株式会社銭内堂). Licensed under Apache-2.0.
+- Made by Hiroto Koshikoku (WalkOn, 株式会社銭内堂). Licensed under Apache-2.0.
 
 ## What it does today
 
