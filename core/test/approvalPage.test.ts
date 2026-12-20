@@ -63,6 +63,7 @@ describe('approval page', () => {
     await post('/connect', { client: 'chatgpt', do: 'remove' });
     expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf8')).toBe('model = "x"\n');
     expect((await post('/connect', { client: 'chatgpt', do: 'add' }, 'wrong')).status).toBe(403);
+    expect(await get('/log')).toContain('<th>AI</th>'); // which AI each record came from
   });
 
   test('requests from another host name, or posts without the page token, are refused', async () => {

@@ -76,15 +76,21 @@ const tomlString = (s: string) => JSON.stringify(s); // JSON's escapes are valid
 const tomlKey = (k: string) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k));
 const OUR_HEADER = new RegExp(`^\\s*\\[\\s*mcp_servers\\.(?:"${SERVER_NAME}"|${SERVER_NAME})(?:\\.[^\\]]*)?\\s*\\]`);
 
-/** Removes our [mcp_servers.coheads] tables (and their sub-tables); everything else is kept as written. */
+/**
+ * Removes our [mcp_servers.coheads] tables (and their sub-tables); everything else is kept as written. We never
+ * write comments, so a comment after our tables belongs to someone else (another tool's markers): it and what follows
+ * it stay. Blank lines are kept too, except the ones right at the end of the file.
+ */
 export function removeFromToml(text: string): string {
   const out: string[] = [];
   let ours = false;
   for (const line of text.split('\n')) {
     if (/^\s*\[/.test(line)) ours = OUR_HEADER.test(line);
+    else if (/^\s*#/.test(line)) ours = false; // what follows someone else's comment is theirs
     if (!ours) out.push(line);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '') + (out.some(l => l.trim()) ? '\n' : '');
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.length ? out.join('\n') + '\n' : '';
 }
 
 export function upsertToml(text: string, entry: ServerEntry): string {
