@@ -45,6 +45,16 @@ describe('config.toml (ChatGPT / Codex)', () => {
   });
 });
 
+test("another tool's comment after ours, and blank lines elsewhere, stay as written", () => {
+  const marked = `# other:start\n[mcp_servers.other]\ncommand = "x"\n\n\n[mcp_servers.coheads]\ncommand = "old"\n\n[mcp_servers.coheads.env]\nSB_USER = "a"\n# other:end\n\n[mcp_servers.last]\ncommand = "y"\n`;
+  const removed = removeFromToml(marked);
+  expect(removed).toBe(`# other:start\n[mcp_servers.other]\ncommand = "x"\n\n\n# other:end\n\n[mcp_servers.last]\ncommand = "y"\n`);
+  const again = upsertToml(marked, entry);
+  expect(again).toContain('# other:end');
+  expect(again).toContain('command = "x"\n\n\n'); // the person's own spacing is not squeezed
+  expect(again.match(/\[mcp_servers\.coheads\]/g)).toHaveLength(1);
+});
+
 describe('mcp.json (Cursor, Gemini CLI)', () => {
   test('adds and removes ours, keeping other servers and settings', () => {
     const before = JSON.stringify({ theme: 'dark', mcpServers: { other: { command: 'x' } } });

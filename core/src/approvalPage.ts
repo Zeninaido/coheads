@@ -438,11 +438,17 @@ export function whatHappened(tool: string, returned: any): string {
   return WHAT[tool === 'save_note' && returned?.preview ? 'save_note_preview' : tool] ?? 'その他';
 }
 
+const AI_NAMES: Record<string, string> = {
+  'claude-desktop': 'Claude', hook: 'Claude', 'chatgpt-desktop': 'ChatGPT', cursor: 'Cursor', gemini: 'Gemini CLI', copy: '貼る文面',
+};
+/** Which AI a record came from, in the person's words (unknown ids are shown as they are). */
+export const whichAi = (destination: string) => AI_NAMES[destination] ?? destination;
+
 async function logView(): Promise<string> {
   const rows = await withStore(async db => {
     // Prompt-time checks that found no project passed nothing; leaving them out keeps the list to what reached the AI.
     const log = await db.query<any>(
-      `select at, tool, request, project_id, returned from access_log
+      `select at, destination, tool, request, project_id, returned from access_log
        where tool <> 'server_start' and not (tool = 'hook_prompt' and project_id is null) order by seq desc limit 50`);
     const all = log.map(r => ({ ...r, request: parse(r.request), returned: parse(r.returned) }));
     const ids = all.flatMap(r => [...(r.returned.current ?? []), ...(r.returned.previous ?? [])]);
@@ -463,12 +469,12 @@ async function logView(): Promise<string> {
         ...(ret.document ? [`資料：${doc(ret.document)}`] : []),
         ...(ret.saved ? [`メモ：${ret.saved}`] : []),
       ];
-      return { at: r.at, what: whatHappened(r.tool, ret), asked, project: r.project_id ? projects.get(r.project_id) ?? r.project_id : '', parts };
+      return { at: r.at, ai: whichAi(r.destination), what: whatHappened(r.tool, ret), asked, project: r.project_id ? projects.get(r.project_id) ?? r.project_id : '', parts };
     });
   });
   const table = rows.length
-    ? `<table><tr><th>日時</th><th>できごと</th><th>依頼</th><th>案件</th><th>渡したもの</th></tr>${rows.map(r =>
-        `<tr><td>${esc(when(r.at))}</td><td>${esc(r.what)}</td><td>${r.asked ? esc(String(r.asked).slice(0, 120)) : "—"}</td><td>${esc(r.project)}</td><td>${r.parts.length ? r.parts.map(p => esc(p)).join('<br>') : 'なし'}</td></tr>`).join('')}</table>`
+    ? `<table><tr><th>日時</th><th>AI</th><th>できごと</th><th>依頼</th><th>案件</th><th>渡したもの</th></tr>${rows.map(r =>
+        `<tr><td>${esc(when(r.at))}</td><td>${esc(r.ai)}</td><td>${esc(r.what)}</td><td>${r.asked ? esc(String(r.asked).slice(0, 120)) : "—"}</td><td>${esc(r.project)}</td><td>${r.parts.length ? r.parts.map(p => esc(p)).join('<br>') : 'なし'}</td></tr>`).join('')}</table>`
     : '<p>まだ記録はありません。</p>';
   return `<h1>最近 AI に渡したもの</h1>
 <p>AI に渡したチームの決定と資料の記録です（新しい順に50件まで）。</p>${table}
