@@ -25,7 +25,7 @@ Coheads records decisions **with the date they were approved and the period they
 
 ## Overview
 
-- Works with: Claude Desktop (chat, Cowork) and Claude Code. For ChatGPT and others, paste a summary from the approval page.
+- Works with: Claude Desktop (chat, Cowork) and Claude Code. ChatGPT (local folder threads), Cursor and Gemini CLI connect with one button on the approval page; for a regular ChatGPT chat, paste a summary from the approval page.
 - Setup: install one Claude Desktop extension, then choose a documents folder and your name. No terminal needed.
 - Data: stays on your computer. The small model used for search by meaning (about 120 MB) is downloaded from Hugging Face the first time it is used (nothing is sent). For a team, the decision records live in a shared folder (Google Drive and the like).
 - Made by Hiroto Koshikoku (WalkOn, 株式会社銭内堂). Licensed under Apache-2.0.
@@ -37,12 +37,12 @@ Coheads records decisions **with the date they were approved and the period they
 - **Tells you the history.** Ask "how did things go with Company A so far?" and it answers with decisions and documents in date order. Useful for hand-overs.
 - **Points out documents that disagree.** When documents disagree on an amount (price, maintenance fee, setup fee and expenses, each on its own) or on a delivery date or working days, the AI asks which one to use before writing to a client.
 - **People approve decisions.** The AI only proposes candidates, one decision each. A newer document whose value differs from the approved one also becomes a candidate. People approve or reject them on an approval page that opens on your own computer, one by one or all at once.
-- **The approval page also lets you** see pending and current decisions (and end one from a chosen date without replacing it), keep and search notes without going through the AI (and raise one as a candidate decision), choose who may approve, copy a ready-to-paste summary for other AIs (ChatGPT and so on), see what was recently given to the AI, check for a new version, and find how to stop using it and delete its data from this computer.
+- **The approval page also lets you** see pending and current decisions (and end one from a chosen date without replacing it), keep and search notes without going through the AI (and raise one as a candidate decision), choose who may approve, copy a ready-to-paste summary for other AIs (ChatGPT and so on), connect other AIs on this computer (ChatGPT, Cursor, Gemini CLI) with one button, see what was recently given to the AI, check for a new version, and find how to stop using it and delete its data from this computer.
 - **Use it as a team.** When everyone chooses the same shared folder, a decision one person approves reaches everyone's AI.
 
 ## What it cannot do yet
 
-- Connect directly from a regular ChatGPT chat (desktop app or web). For now, paste the summary from "Paste into other AIs" on the approval page. It did work in the ChatGPT app's local threads (Codex) ([#21](../../issues/21)).
+- Connect directly from a regular ChatGPT chat (desktop app or web). For now, paste the summary from "Paste into other AIs" on the approval page. It does work in the ChatGPT app's local threads (Codex), connected from "Use from other AIs" on the approval page ([#21](../../issues/21)).
 - Update itself. The approval page tells you when a new version is out; open the new file to reinstall.
 - Connect to an in-house RAG or a server.
 

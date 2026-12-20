@@ -606,3 +606,16 @@
 - 根拠：L1（memoryPage.test.ts：残す、複数行、空や案件外を断る、近いものを出す、言葉の一致で探すときはそう伝える、候補にする、まとめた候補を断る、トークンなしを断る）。クラウドの環境では意味のモデルを取ってこられないため、画面は言葉の一致のときだけ見た。
 - 範囲外：AI に渡す文言は変えていない（L2 は回していない）。メモの編集・削除は資料フォルダで行う。
 - 反映：core/src/approvalPage.ts、core/src/memory.ts（noteContent を外に出しただけ）。
+
+## SC-49 承認ページに「ほかの AI でも使う」を足す（ボタン1つで ChatGPT・Cursor・Gemini CLI につなぐ）
+- 状態：試行中（12/20）
+- 確かめたい仮説：「一つの頭」は、Claude 以外の AI と組み合わせて使えてはじめて意味がある。11/30 の確認（#21）で ChatGPT アプリの手元で動くスレッド（Codex）からは使えたが、設定は利用者が手で入れる形だったので見送っていた。入口をボタン1つにすれば、ふだん別の AI を使う場面でも同じ決め事・メモ・経緯を使うかを、自分使いで確かめられる。
+- 変更：
+  - 承認ページに「ほかの AI でも使う」のタブを足した。ChatGPT（デスクトップアプリと Codex が共有する `~/.codex/config.toml`）、Cursor（`~/.cursor/mcp.json`）、Gemini CLI（`~/.gemini/settings.json`）に、いま動いているのと同じサーバーを、同じ資料フォルダ・名前・保存場所で足す。つなぎ直す・外すもできる。
+  - 利用者の他の設定はそのまま残す。書く前のファイルは一度だけ `*.before-coheads` に控える。
+  - ChatGPT は、Mac の ChatGPT.app に入っている Node があればそれを使う（11/30 に動いたもの）。なければ、いま Coheads を動かしている実行環境を使う（Claude Desktop の中の Electron なら `ELECTRON_RUN_AS_NODE=1` を添える）。
+  - 上にない MCP 対応の AI には、技術者向けに設定の文面を出す。
+- 根拠：L1（connectAi.test.ts：足す・つなぎ直しで二重にしない・自分のものだけ外す・控え。approvalPage.test.ts：ボタンで書いて外す、トークンなしを断る）。
+- 確かめていないこと：Claude Desktop から起動したときの実行環境の場所と `ELECTRON_RUN_AS_NODE`（Cursor・Gemini CLI 用）、Windows の ChatGPT の場所、ChatGPT のふつうのチャット（今もパソコンの中の MCP サーバーは呼べない。openai/codex#38162）。
+- 範囲外：AI に渡す文言は変えていない（L2 は回していない）。
+- 反映：core/src/connectAi.ts、core/src/approvalPage.ts。

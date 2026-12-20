@@ -21,6 +21,7 @@ import type { Classification } from './types';
 import { allowedProjectIds, can } from './permissions';
 import { formatValue } from './normalize';
 import { BASE_DATA_DIR, clearLocalData, FOLDER, folderProjectIds, newerTeamMembers, updateCaution, updateNotice, VERSION, withStore } from './runtime';
+import { CLIENTS, clientById, connectHome, isConnected, serverEntry, upsertJson, writeClient } from './connectAi';
 import { cleanName, memberVersions, recordAndApply, teamState } from './sharedLedger';
 
 export const APPROVAL_PORT = Number(process.env.SB_APPROVAL_PORT ?? 4319);
@@ -54,6 +55,7 @@ const TABS = [
   ['/memory', 'メモと検索'],
   ['/team', '承認する人'],
   ['/copy', 'ほかの AI に貼る'],
+  ['/connect', 'ほかの AI でも使う'],
   ['/log', 'AI に渡したもの'],
   ['/update', '新しい版'],
   ['/data', 'やめ方とデータ'],
@@ -379,6 +381,41 @@ ${text ? `<h2>貼り付け用の文面</h2>
 <textarea id="copytext" readonly>${esc(text)}</textarea>
 <p><button type="button" onclick="${secret ? `if(!confirm('${SECRET_CONFIRM}'))return;` : ''}var t=document.getElementById('copytext');t.select();(navigator.clipboard?navigator.clipboard.writeText(t.value):Promise.reject()).then(function(){document.getElementById('copied').textContent='コピーしました。'},function(){document.execCommand('copy');document.getElementById('copied').textContent='コピーしました。'})">コピーする</button> <span id="copied" class="note"></span></p>
 <p class="note">文面は、いま作った時点の内容です。決定が変わったら、作り直してください。社外の AI に貼ってよいかは、会社の決まりに従ってください。</p>` : ''}`;
+}
+
+// ---- ほかの AI でも使う ----
+
+function connectView(): string {
+  const home = connectHome();
+  const rows = CLIENTS.map(c => {
+    const on = isConnected(c, home);
+    const seen = on || c.installed(home);
+    const button = on
+      ? `<button name="do" value="add">つなぎ直す</button> <button name="do" value="remove" class="sub">外す</button>`
+      : `<button name="do" value="add">つなぐ</button>`;
+    return `<li><div class="t">${esc(c.name)}：${on ? '<b>つないでいます</b>' : seen ? 'まだつないでいません' : 'このパソコンに見当たりません'}</div>
+<div class="m">${esc(c.where)}</div>
+<form method="post" action="/connect">${tokenField}<input type="hidden" name="client" value="${c.id}">${button}</form></li>`;
+  }).join('');
+  const generic = upsertJson('', serverEntry('cursor'));
+  return `<h1>ほかの AI でも使う</h1>
+<p>このパソコンの ChatGPT や Cursor などからも、同じ決め事・メモ・経緯を使えるようにします。「つなぐ」を押したあと、その AI のアプリを終了して開き直してください。資料フォルダ・名前・保存場所は、いまの設定がそのまま使われます。</p>
+<ul class="cards">${rows}</ul>
+<p class="note">同時に2つの AI から使うと、承認ページは先に起動した方が出します。つなぐ前の設定ファイルは、同じ場所に「.before-coheads」を付けて控えています。</p>
+<details><summary>上にない AI（MCP に対応したもの）につなぐ</summary>
+<p class="note">その AI の MCP の設定に、次を足してください（技術者向け）。</p>
+<pre><code>${esc(generic)}</code></pre></details>`;
+}
+
+function connect(clientId: string, action: string): string {
+  const client = clientById(clientId);
+  if (!client) return 'その AI は選べません。';
+  if (action === 'remove') {
+    writeClient(client, null);
+    return `${client.name} から外しました。アプリを開き直すと反映されます。`;
+  }
+  writeClient(client, serverEntry(client.id));
+  return `${client.name} につなぎました。アプリを終了して開き直してください。${client.where}`;
 }
 
 // ---- AI に渡したもの ----
@@ -717,6 +754,11 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
           const msg = await act(() => changeTeam(user, f.get('do') ?? '', f.get('name') ?? ''));
           return html(res, shell(user, '/team', await teamView(user), msg));
         }
+        if (url.pathname === '/connect') {
+          let msg: string;
+          try { msg = connect(f.get('client') ?? '', f.get('do') ?? ''); } catch (e) { msg = friendly(e); }
+          return html(res, shell(user, '/connect', connectView(), msg));
+        }
         if (url.pathname === '/data/clear') {
           const msg = await act(() => clearData(f.get('ok') === '1'));
           return html(res, shell(user, '/data', dataView(), msg));
@@ -729,6 +771,7 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         case '/memory': return html(res, shell(user, '/memory', await memoryView(user, { q: url.searchParams.get('q') ?? undefined, project: url.searchParams.get('project') ?? undefined })));
         case '/team': return html(res, shell(user, '/team', await teamView(user)));
         case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined)));
+        case '/connect': return html(res, shell(user, '/connect', connectView()));
         case '/log': return html(res, shell(user, '/log', await logView()));
         case '/update': return html(res, shell(user, '/update', await updateView()));
         case '/data': return html(res, shell(user, '/data', dataView()));
