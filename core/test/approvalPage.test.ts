@@ -8,6 +8,7 @@ import { join } from 'node:path';
 
 const root = mkdtempSync(join(tmpdir(), 'coheads-page-folder-'));
 const data = join(mkdtempSync(join(tmpdir(), 'coheads-page-data-')), '.coheads');
+const home = mkdtempSync(join(tmpdir(), 'coheads-page-home-'));
 const port = 43400 + Math.floor(Math.random() * 500);
 const base = `http://127.0.0.1:${port}`;
 let child: ChildProcess;
@@ -28,7 +29,7 @@ const visible = (html: string) => html.replace(/<title>.*?<\/title>/s, '').repla
 beforeAll(async () => {
   mkdirSync(join(root, 'A社'));
   cpSync(join(import.meta.dir, '..', '..', 'corpus', 'a-sha', '2026-10-28-a-proposal-v1.md'), join(root, 'A社', '提案書v1.md'));
-  const env: Record<string, string> = { ...process.env as Record<string, string>, SB_FOLDER: root, SB_DATA_DIR: data, SB_USER: '鈴木', SB_APPROVAL_PORT: String(port) };
+  const env: Record<string, string> = { ...process.env as Record<string, string>, SB_FOLDER: root, SB_DATA_DIR: data, SB_USER: '鈴木', SB_APPROVAL_PORT: String(port), SB_CONNECT_HOME: home };
   delete env.SB_DATABASE_URL; delete env.SB_ENGINE; // the page always uses this computer's own store
   child = spawn(process.execPath, ['run', join(import.meta.dir, 'fixtures', 'approval-server.ts')], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise<void>(r => child.stdout!.once('data', () => r()));
@@ -39,12 +40,30 @@ afterAll(() => { child?.kill(); });
 
 describe('approval page', () => {
   test('every tab opens, and none names the product, the ledger or a tool (except the browser tab title and the extension list)', async () => {
-    for (const path of ['/', '/current', '/memory', '/team', '/copy', '/log', '/update', '/data', '/copy?project=A社']) {
+    for (const path of ['/', '/current', '/memory', '/team', '/copy', '/connect', '/log', '/update', '/data', '/copy?project=A社']) {
       const html = await get(path);
       expect(html).toContain('<nav>');
       expect(visible(html)).not.toMatch(/Coheads|台帳|get_context|propose_decision|team\.json|hook/);
     }
   }, 30000);
+
+  test('another AI on this computer is connected with one button, and taken off again', async () => {
+    mkdirSync(join(home, '.codex'));
+    writeFileSync(join(home, '.codex', 'config.toml'), 'model = "x"\n');
+    expect(await get('/connect')).toContain('まだつないでいません');
+    const added = await (await post('/connect', { client: 'chatgpt', do: 'add' })).text();
+    expect(added).toContain('につなぎました');
+    const conf = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+    expect(conf).toContain('model = "x"');
+    expect(conf).toContain('[mcp_servers.coheads]');
+    expect(conf).toContain(`SB_FOLDER = ${JSON.stringify(root)}`);
+    expect(conf).toContain('SB_USER = "鈴木"');
+    expect(conf).toContain(`SB_DATA_DIR = ${JSON.stringify(data)}`);
+    expect(await get('/connect')).toContain('つないでいます');
+    await post('/connect', { client: 'chatgpt', do: 'remove' });
+    expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf8')).toBe('model = "x"\n');
+    expect((await post('/connect', { client: 'chatgpt', do: 'add' }, 'wrong')).status).toBe(403);
+  });
 
   test('requests from another host name, or posts without the page token, are refused', async () => {
     const r = await fetch(base + '/log', { headers: { host: `evil.example:${port}` } });
