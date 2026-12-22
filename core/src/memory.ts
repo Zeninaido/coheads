@@ -32,6 +32,8 @@ export interface MemoryHit {
 export interface MemoryResult {
   hits: MemoryHit[];
   byMeaning: boolean;
+  /** Searched across several projects because none was named: results are shown per project (SC-52). */
+  across?: boolean;
 }
 
 interface Row { id: string; project_id: string; title: string; body: string; body_norm: string; updated_at: string }
@@ -203,7 +205,12 @@ export async function searchMemory(
 export function renderMemory(m: MemoryResult): string {
   if (!m.hits.length) return '（残したメモと資料に、該当するものはありません）';
   const lines = ['【残したメモと資料】' + (m.byMeaning ? '' : '（意味で探す準備中のため、言葉の一致で探した）')];
-  for (const h of m.hits) {
+  const projects = [...new Set(m.hits.map(h => h.projectId))];
+  if (m.across) lines.push('案件の指定がなかったので、すべての案件から探した。いま取り組んでいる案件の結果を使い、別の案件の結果は、別の案件の参考として案件名を添えて伝える。');
+  let last = '';
+  // Per project when several were searched; the best project first, and the order within each kept.
+  for (const h of m.across ? projects.flatMap(p => m.hits.filter(h => h.projectId === p)) : m.hits) {
+    if (m.across && h.projectId !== last) { lines.push('', `■ 案件：${h.projectId}`); last = h.projectId; }
     lines.push('', `- ${h.old.length ? '［旧い］' : ''}${h.title}（${h.date}、案件 ${h.projectId}、ID ${h.docId}）`, `  抜粋：${h.snippet}`);
     for (const o of h.old) lines.push(`  ※ 旧い：${o}`);
   }
