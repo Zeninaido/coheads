@@ -19,7 +19,8 @@ const post = async (path: string, form: Record<string, string>) =>
   (await fetch(base + path, { method: 'POST', body: new URLSearchParams({ t: token, ...form }) })).text();
 const events = (type: string) => readdirSync(join(root, '.coheads', 'events')).filter(n => n.endsWith('.json'))
   .map(n => JSON.parse(readFileSync(join(root, '.coheads', 'events', n), 'utf8'))).filter(e => e.type === type);
-const visible = (html: string) => html.replace(/<title>.*?<\/title>/s, '').replace(/<style>.*?<\/style>/s, '');
+const visible = (html: string) => html.replace(/<title>.*?<\/title>/s, '').replace(/<style>.*?<\/style>/s, '')
+  .replace(/\?view=[^"]*/g, ''); // the project's own name, in a link
 
 beforeAll(async () => {
   mkdirSync(join(root, P));

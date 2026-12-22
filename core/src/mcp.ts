@@ -465,7 +465,7 @@ if (!PLAIN) server.registerTool(
       '結果のうち、そのあとの決め事で古くなったものには［旧い］と、今の決め事が付いて返る。［旧い］のものは今の決め事として使わず、使うときは今の決め事のほうを伝える。',
     inputSchema: {
       query: z.string().describe('探したいこと（利用者の言葉のままでよい）'),
-      project: z.string().optional().describe('案件名。省くと、見られる案件すべてから探す'),
+      project: z.string().optional().describe('いま取り組んでいる案件の名前。入れるとその案件だけから探す。ほかの案件も含めて探したいときや、案件が分からないときだけ省く'),
     },
   },
   async ({ query, project }) => {
@@ -477,7 +477,8 @@ if (!PLAIN) server.registerTool(
         return named.error;
       }
       const ids = named ? [named.id] : allowed;
-      const m = await searchMemory(db, { query, projectIds: ids, ceiling: DESTINATION.ceiling }, await getEmbedder(BASE_DATA_DIR));
+      const found = await searchMemory(db, { query, projectIds: ids, ceiling: DESTINATION.ceiling }, await getEmbedder(BASE_DATA_DIR));
+      const m = { ...found, across: ids.length > 1 };
       await logAccess(db, {
         userId: USER, destination: DESTINATION.id, tool: 'search_memory', projectId: ids.length === 1 ? ids[0] : undefined, request: { query, project },
         returned: { documents: m.hits.map(h => h.docId), old: m.hits.filter(h => h.old.length).map(h => h.docId), byMeaning: m.byMeaning },

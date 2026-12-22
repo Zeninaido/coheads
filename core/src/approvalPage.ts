@@ -15,6 +15,7 @@ import { approve, expire, localDate, propose, reject } from './ledger';
 import { getEmbedder } from './embed';
 import { noteContent, searchMemory, type MemoryHit } from './memory';
 import { writeNote } from './notes';
+import { createProject } from './projects';
 import { severalDecisions } from './oneDecision';
 import { renderCopyText, renderPasteText } from './renderers/copyText';
 import type { Classification } from './types';
@@ -49,21 +50,56 @@ function friendly(e: unknown): string {
   return `できませんでした：${m}`;
 }
 
-const TABS = [
+// Tabs that follow the chosen project (SC-52), and the ones that are about the whole team or this computer.
+const PROJECT_TABS = [
+  ['/project', '案件'],
   ['/', '承認待ち'],
   ['/current', '現行の決定'],
   ['/memory', 'メモと検索'],
-  ['/team', '承認する人'],
   ['/copy', 'ほかの AI に貼る'],
-  ['/connect', 'ほかの AI でも使う'],
   ['/log', 'AI に渡したもの'],
+] as const;
+const SETTING_TABS = [
+  ['/team', '承認する人'],
+  ['/connect', 'ほかの AI でも使う'],
   ['/update', '新しい版'],
   ['/data', 'やめ方とデータ'],
 ] as const;
 
-function shell(user: string, path: string, body: string, message?: string): string {
-  const tab = TABS.find(t => t[0] === path)?.[1] ?? '';
-  const nav = TABS.map(([href, label]) => `<a href="${href}"${href === path ? ' class="on"' : ''}>${label}</a>`).join('');
+// ---- 案件ごとに見る（SC-52） ----
+// One project is chosen above the tabs and every project tab shows only that one; 「すべての案件」 shows them together.
+// The choice is kept in a cookie, so links and buttons do not have to carry it. It only narrows what is shown:
+// what a person may read or approve is still decided per project.
+
+interface ProjectRow { id: string; name: string; pending: number }
+const VIEW_COOKIE = 'project_view';
+
+async function projectRows(db: Db, user: string): Promise<ProjectRow[]> {
+  return db.query<ProjectRow>(
+    `select p.id, p.name, (select count(*)::int from decisions d where d.project_id = p.id and d.status = 'candidate') as pending
+     from projects p where p.id = any($1::text[]) order by p.name`, [await allowedProjectIds(db, user)]);
+}
+
+const viewCookie = (id: string) => `${VIEW_COOKIE}=${encodeURIComponent(id)}; Path=/; SameSite=Strict; HttpOnly; Max-Age=31536000`;
+
+/** The project asked for in the address (?view=, empty = all), or else the one chosen last. */
+function askedView(req: IncomingMessage, url: URL): string {
+  const asked = url.searchParams.get('view');
+  if (asked !== null) return asked;
+  const kept = String(req.headers.cookie ?? '').split(/;\s*/).find(c => c.startsWith(`${VIEW_COOKIE}=`))?.slice(VIEW_COOKIE.length + 1) ?? '';
+  try { return decodeURIComponent(kept); } catch { return ''; }
+}
+
+function switcher(path: string, projects: ProjectRow[], view?: string): string {
+  const here = PROJECT_TABS.some(t => t[0] === path) ? path : '/project';
+  const chip = (id: string, label: string, n: number, on: boolean) =>
+    `<a href="${here}?view=${encodeURIComponent(id)}"${on ? ' class="on"' : ''}>${esc(label)}${n ? `<span class="n" title="承認待ち">${n}</span>` : ''}</a>`;
+  return `<div class="projects">${chip('', 'すべての案件', projects.reduce((n, p) => n + p.pending, 0), !view)}${projects.map(p => chip(p.id, p.name, p.pending, p.id === view)).join('')}</div>`;
+}
+
+function shell(user: string, path: string, body: string, message: string | undefined, projects: ProjectRow[], view?: string): string {
+  const tab = [...PROJECT_TABS, ...SETTING_TABS].find(t => t[0] === path)?.[1] ?? '';
+  const links = (tabs: readonly (readonly [string, string])[]) => tabs.map(([href, label]) => `<a href="${href}"${href === path ? ' class="on"' : ''}>${label}</a>`).join('');
   return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(tab)}（Coheads）</title>
 <style>
@@ -72,6 +108,9 @@ h1{font-size:20px;margin:16px 0 4px}h2{font-size:16px;margin:24px 0 6px}
 nav{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid #ddd} label.pick{font-size:13px;color:#356;margin-right:6px;white-space:nowrap}
 nav a{padding:6px 12px;color:#356;text-decoration:none;border-radius:6px 6px 0 0}nav a.on{background:#356;color:#fff}
 textarea.memo-in{height:72px;font-family:inherit;font-size:14px}.old{color:#a33;font-weight:bold}details{margin-top:6px}details input[type=text]{width:100%;box-sizing:border-box;margin:2px 0 6px}
+.projects{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}.projects a{padding:4px 12px;border:1px solid #bbb;border-radius:16px;color:#222;text-decoration:none;font-size:14px}.projects a.on{background:#222;border-color:#222;color:#fff}
+.projects .n{display:inline-block;margin-left:6px;padding:0 7px;border-radius:9px;background:#c60;color:#fff;font-size:12px}
+.settings{font-size:13px;color:#777;margin:6px 0 0}.settings a{color:#356;margin-right:12px}.settings a.on{font-weight:bold;color:#222;text-decoration:none}
 ul.cards{padding:0}ul.cards>li{list-style:none;border:1px solid #ddd;border-radius:8px;padding:12px 14px;margin:10px 0}
 .t{font-size:16px}.m{color:#666;font-size:13px;margin:4px 0 8px}
 button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #2a6;background:#2a6;color:#fff;cursor:pointer}
@@ -82,7 +121,9 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 textarea{width:100%;height:320px;font-size:13px;font-family:ui-monospace,monospace;box-sizing:border-box}
 ol li,ul.plain li{margin:4px 0}
 </style>
-<nav>${nav}</nav>
+${SETTING_TABS.some(t => t[0] === path) ? '' : switcher(path, projects, view)}
+<nav>${links(PROJECT_TABS)}</nav>
+<div class="settings">全体の設定：${links(SETTING_TABS)}</div>
 <p class="m">あなた：${esc(user)}／${FOLDER ? `資料フォルダ：${esc(FOLDER)}` : 'デモ（架空の取引先 A社・B社）'}</p>
 ${updateNotice() ? `<p class="warn">${esc(updateNotice())}</p>` : ''}
 ${message ? `<p class="msg">${esc(message)}</p>` : ''}
@@ -96,11 +137,19 @@ const pickAll = (form: string) => `<button type="button" class="sub" onclick="do
 const PICK_ALL = pickAll('bulk');
 const BULK_CONFIRM = "var n=document.querySelectorAll('input[form=bulk]:checked').length;if(!n){alert('選ばれた候補がありません。各候補の「選ぶ」にチェックを入れてください。');return false}var a=event.submitter&&event.submitter.value==='reject'?'却下':'承認';return confirm('選んだ'+n+'件を'+a+'します。よろしいですか？')";
 
-async function candidatesView(user: string): Promise<string> {
+/** Cards under a heading per project, or without one when a single project is shown. Rows come sorted by project. */
+function byProject<T>(rows: T[], view: string | undefined, name: (r: T) => string, card: (r: T) => string): string {
+  const list = (rs: T[]) => `<ul class="cards">${rs.map(card).join('')}</ul>`;
+  if (!rows.length) return '';
+  if (view) return list(rows);
+  return [...new Set(rows.map(name))].map(n => { const rs = rows.filter(r => name(r) === n); return `<h2>${esc(n)}（${rs.length}件）</h2>${list(rs)}`; }).join('');
+}
+
+async function candidatesView(user: string, view?: string, projects: ProjectRow[] = []): Promise<string> {
   const rows = await withStore(async db => {
     const cands = await db.query<any>(
       `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.decided_on::text as decided_on, d.recorded_at, d.recorded_by, d.sources, d.reason, d.replaces, p.name as project, d.project_id
-       from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' order by d.recorded_at`);
+       from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' and d.project_id = any($1::text[]) order by p.name, d.recorded_at`, [view ? [view] : await allowedProjectIds(db, user)]);
     const out = [];
     for (const c of cands) {
       const ids: string[] = parse(c.replaces) ?? [];
@@ -110,8 +159,10 @@ async function candidatesView(user: string): Promise<string> {
     return out;
   });
   const mine = rows.filter(r => r.mine);
+  // Narrowed to one project, candidates of the others are out of sight: say that they are there.
+  const elsewhere = view ? projects.filter(p => p.id !== view && p.pending) : [];
   const bulk = mine.length >= 2;
-  const items = rows.map(r => {
+  const card = (r: any) => {
     const by = parse(r.recorded_by)?.id ?? '';
     const src = (parse(r.sources) ?? []).map((s: any) => s.title ?? s.uri).join('、');
     const buttons = r.mine
@@ -119,10 +170,11 @@ async function candidatesView(user: string): Promise<string> {
          <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">却下する</button></form>`
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     const pick = bulk && r.mine ? `<label class="pick"><input type="checkbox" name="id" value="${esc(r.id)}" form="bulk"> 選ぶ</label> ` : '';
-    return `<li><div class="t">${pick}${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
+    return `<li><div class="t">${pick}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
       <div class="m">${r.decided_on ? `決めた日：${esc(r.decided_on)}／` : ''}適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
-  }).join('');
-  const fromDocs = await docCandidatesView(user);
+  };
+  const items = byProject(rows, view, r => r.project, card);
+  const fromDocs = await docCandidatesView(user, view);
   // Several at once only by choice (#82): each candidate stays readable on its own card, and only the ones ticked
   // there are approved or rejected. Nothing is ticked to begin with, so a candidate arriving meanwhile is never taken.
   const all = bulk
@@ -133,7 +185,8 @@ async function candidatesView(user: string): Promise<string> {
     : '';
   return `<h1>承認待ちの決定</h1>
 ${all}
-${items ? `<ul class="cards">${items}</ul>` : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
+${elsewhere.length ? `<p class="note">ほかの案件の承認待ち：${elsewhere.map(p => `<a href="/?view=${encodeURIComponent(p.id)}">${esc(p.name)}（${p.pending}件）</a>`).join('、')}</p>` : ''}
+${items ? items : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
 ${fromDocs}
 <p class="note">承認すると、その決定が「現行」になり、同じ論点の古い決定は失効します。${FOLDER ? 'チームの共有フォルダにも記録され、同期されると、ほかのメンバーの AI にも届きます。' : ''}</p>`;
 }
@@ -156,8 +209,8 @@ async function allDocCandidates(user: string): Promise<{ c: DocCandidate; projec
   });
 }
 
-async function docCandidatesView(user: string): Promise<string> {
-  const rows = await allDocCandidates(user);
+async function docCandidatesView(user: string, view?: string): Promise<string> {
+  const rows = (await allDocCandidates(user)).filter(r => !view || r.c.projectId === view);
   if (!rows.length) return '';
   const items = rows.map(({ c, project, mine }) => {
     const buttons = mine
@@ -221,12 +274,64 @@ async function decide(user: string, id: string, action: string): Promise<string>
   });
 }
 
+// ---- 案件（今の決め事、承認待ち、最近変わったこと） ----
+
+const CHANGED: Record<string, string> = { proposed: '候補が出た', approved: '承認された', rejected: '却下された', retired: '新しい決定に置き換わった', expired: '終わった' };
+
+async function projectView(user: string, view?: string): Promise<string> {
+  return view ? oneProject(user, view) : allProjects(user);
+}
+
+async function oneProject(user: string, id: string): Promise<string> {
+  const today = localDate(new Date());
+  const fromDocs = (await allDocCandidates(user)).filter(r => r.c.projectId === id).length;
+  const { name, now, pending, changes, notes } = await withStore(async db => {
+    const [p] = await db.query<{ name: string }>('select name from projects where id = $1', [id]);
+    const now = await db.query<any>(
+      `select label, value, valid_from::text as valid_from from decisions where project_id = $1 and approved_at is not null and status in ('approved', 'retired')
+         and (valid_from is null or valid_from <= $2::date) and (valid_to is null or valid_to > $2::date) order by label`, [id, today]);
+    const [{ n }] = await db.query<{ n: number }>(`select count(*)::int as n from decisions where project_id = $1 and status = 'candidate'`, [id]);
+    const changes = await db.query<any>(
+      `select e.at, e.type, d.label, d.value from decision_events e join decisions d on d.id = e.decision_id where d.project_id = $1 order by e.at desc, e.seq desc limit 8`, [id]);
+    const notes = await db.query<{ title: string; updated_at: string }>(
+      `select title, updated_at from documents where project_id = $1 order by updated_at desc, id limit 3`, [id]);
+    return { name: p?.name ?? id, now, pending: n, changes, notes };
+  });
+  const waiting = pending + fromDocs;
+  return `<h1>${esc(name)}</h1>
+${waiting ? `<p class="warn">承認待ちが${waiting}件あります。<a href="/">読んで承認・却下する</a></p>` : '<p class="note">承認待ちはありません。</p>'}
+<h2>今の決め事（${now.length}件）</h2>
+${now.length ? `<ul class="plain">${now.map(d => `<li>${esc(d.label)}：<b>${esc(shownValue(parse(d.value)))}</b> <span class="note">${esc(d.valid_from ?? '')}から</span></li>`).join('')}</ul>` : '<p>まだありません。AI との会話で決まったことを候補にして、承認すると、ここに並びます。</p>'}
+<h2>最近変わったこと</h2>
+${changes.length ? `<ul class="plain">${changes.map(c => `<li><span class="note">${esc(when(c.at))}</span> ${esc(c.label)}：${esc(CHANGED[c.type] ?? c.type)}</li>`).join('')}</ul>` : '<p>まだありません。</p>'}
+<h2>新しいメモと資料</h2>
+${notes.length ? `<ul class="plain">${notes.map(n => `<li><span class="note">${esc(localDate(new Date(n.updated_at)))}</span> ${esc(n.title)}</li>`).join('')}</ul><p><a href="/memory">メモを残す・探す</a></p>` : '<p>まだありません。<a href="/memory">メモを残す</a></p>'}`;
+}
+
+async function allProjects(user: string): Promise<string> {
+  const rows = await withStore(async db => db.query<{ id: string; name: string; pending: number; now: number; last: string | null }>(
+    `select p.id, p.name,
+       (select count(*)::int from decisions d where d.project_id = p.id and d.status = 'candidate') as pending,
+       (select count(*)::int from decisions d where d.project_id = p.id and d.status = 'approved') as now,
+       (select max(e.at) from decision_events e join decisions d on d.id = e.decision_id where d.project_id = p.id) as last
+     from projects p where p.id = any($1::text[]) order by pending desc, last desc nulls last, p.name`, [await allowedProjectIds(db, user)]));
+  const add = FOLDER
+    ? `<h2>新しい案件を作る</h2>
+<form method="post" action="/project/create">${tokenField}<input type="text" name="name" required maxlength="60" placeholder="例：取引先やプロダクトの名前"> <button>作る</button></form>
+<p class="note">資料フォルダの中に、同じ名前のフォルダができます。資料を入れると、その案件の資料として使われます。</p>`
+    : '';
+  return `<h1>すべての案件</h1>
+${rows.length ? `<ul class="cards">${rows.map(r => `<li><div class="t"><a href="/project?view=${encodeURIComponent(r.id)}">${esc(r.name)}</a></div>
+<div class="m">${r.pending ? `<b>承認待ち ${r.pending}件</b>` : '承認待ちなし'}／今の決め事 ${r.now}件${r.last ? `／最後に変わった日：${esc(localDate(new Date(r.last)))}` : ''}</div></li>`).join('')}</ul>` : '<p>まだ案件がありません。</p>'}
+${add}`;
+}
+
 // ---- 現行の決定（置き換えなしで終わらせる、#10、SC-39） ----
 
-async function currentView(user: string): Promise<string> {
+async function currentView(user: string, view?: string): Promise<string> {
   const today = localDate(new Date());
   const rows = await withStore(async db => {
-    const ids = await allowedProjectIds(db, user);
+    const ids = view ? [view] : await allowedProjectIds(db, user);
     const ds = await db.query<any>(
       `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.decided_on::text as decided_on, d.reason, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id
@@ -240,7 +345,8 @@ async function currentView(user: string): Promise<string> {
   const now = rows.filter(r => r.status === 'approved' && isNow(r));
   const ending = rows.filter(r => r.retired_reason === 'expired' && isNow(r));
   const ended = rows.filter(r => r.retired_reason === 'expired' && r.valid_to && r.valid_to <= today).sort((a, b) => b.valid_to.localeCompare(a.valid_to)).slice(0, 10);
-  const card = (r: any, extra: string) => `<li><div class="t">${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
+  // Under a project's heading the name is not repeated; the short lists below (ending, ended) keep it when all are shown.
+  const card = (r: any, extra: string, named = !view) => `<li><div class="t">${named ? `${esc(r.project)}：` : ''}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
       <div class="m">${r.decided_on ? `${esc(r.decided_on)}に決定／` : ''}${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `／理由：${esc(parse(r.reason).text)}` : ''}</div>${extra}</li>`;
   const endForm = (r: any) => r.mine
     ? `<form method="post" action="/expire" onsubmit="return confirm('「${esc(r.label)}」を、選んだ日で終わらせます。置き換える決定はなく、その日からこの件の現行の決定はなくなります。よろしいですか？')">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
@@ -248,7 +354,7 @@ async function currentView(user: string): Promise<string> {
     : '';
   return `<h1>現行の決定</h1>
 <p class="note">いま有効な、チームで承認された決定です。新しい決定で置き換えるときは、候補を出して承認します（古い決定は自動で失効します）。置き換えずにやめるとき（期間限定の価格の終了、やめた決まりなど）は、ここで終わらせます。</p>
-${now.length ? `<ul class="cards">${now.map(r => card(r, endForm(r))).join('')}</ul>` : '<p>いま有効な決定はありません。</p>'}
+${now.length ? byProject(now, view, r => r.project, r => card(r, endForm(r), false)) : '<p>いま有効な決定はありません。</p>'}
 ${ending.length ? `<h2>終わる予定</h2><ul class="cards">${ending.map(r => card(r, `<p class="note">${esc(r.valid_to)}から無効（置き換える決定なし）</p>`)).join('')}</ul>` : ''}
 ${ended.length ? `<h2>終わった決定（新しい順）</h2><ul class="cards">${ended.map(r => card(r, `<p class="note">${esc(r.valid_to)}で終了（置き換える決定なし）</p>`)).join('')}</ul>` : ''}`;
 }
@@ -351,7 +457,7 @@ async function changeTeam(user: string, action: string, name: string): Promise<s
 
 const SECRET_CONFIRM = '社外秘の案件です。会社が使ってよいと決めた AI にだけ貼ってください。';
 
-async function copyView(user: string, projectId?: string, request?: string): Promise<string> {
+async function copyView(user: string, projectId?: string, request?: string, view?: string): Promise<string> {
   const ask = request?.trim().slice(0, 500) || undefined;
   type Copy = { projects: { id: string; name: string; default_classification: string }[]; text?: string; secret: boolean; notFound?: boolean };
   const { projects, text, secret, notFound } = await withStore(async (db, folder): Promise<Copy> => {
@@ -371,7 +477,7 @@ async function copyView(user: string, projectId?: string, request?: string): Pro
     });
     return { projects, text: renderPasteText(pack, ask), secret: ['confidential', 'restricted'].includes(p.default_classification) };
   });
-  const options = projects.map(p => `<option value="${esc(p.id)}"${p.id === projectId ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const options = projects.map(p => `<option value="${esc(p.id)}"${p.id === (projectId ?? view) ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
   return `<h1>ほかの AI に貼る文面</h1>
 <p>ChatGPT や社内の AI など、Claude 以外の AI でも、チームで承認された決定・経緯・資料をもとに答えてもらえます。頼みたいことを書いて文面を作り、コピーして、その AI のチャットにそのまま貼って送ってください。</p>
 <form method="get" action="/copy"><p><label>頼みたいこと<br><input name="q" size="60" value="${esc(ask ?? '')}" placeholder="例：A社に送る見積のメールを書いて／A社とはこれまでどういう経緯？"></label></p>
@@ -447,12 +553,13 @@ const AI_NAMES: Record<string, string> = {
 /** Which AI a record came from, in the person's words (unknown ids are shown as they are). */
 export const whichAi = (destination: string) => AI_NAMES[destination] ?? destination;
 
-async function logView(): Promise<string> {
+async function logView(view?: string): Promise<string> {
   const rows = await withStore(async db => {
     // Prompt-time checks that found no project passed nothing; leaving them out keeps the list to what reached the AI.
     const log = await db.query<any>(
       `select at, destination, tool, request, project_id, returned from access_log
-       where tool <> 'server_start' and not (tool = 'hook_prompt' and project_id is null) order by seq desc limit 50`);
+       where tool <> 'server_start' and not (tool = 'hook_prompt' and project_id is null)
+         and ($1::text is null or project_id = $1::text) order by seq desc limit 50`, [view ?? null]);
     const all = log.map(r => ({ ...r, request: parse(r.request), returned: parse(r.returned) }));
     const ids = all.flatMap(r => [...(r.returned.current ?? []), ...(r.returned.previous ?? [])]);
     const docs = all.flatMap(r => [...(r.returned.documents ?? []), ...(r.returned.document ? [r.returned.document] : [])]).map(u => String(u).replace(/^doc:/, ''));
@@ -608,11 +715,12 @@ function hitCard(h: MemoryHit, canPropose: boolean): string {
 <div>${esc(h.snippet)}${marks}</div>${canPropose ? proposeForm(h.projectId, h.docId, h.snippet) : ''}</li>`;
 }
 
-async function memoryView(user: string, opts: { q?: string; project?: string; related?: { text: string; except: string } } = {}): Promise<string> {
+async function memoryView(user: string, opts: { q?: string; project?: string; view?: string; everywhere?: boolean; related?: { text: string; except: string } } = {}): Promise<string> {
   const q = opts.q?.trim().slice(0, 300);
   const embedder = await getEmbedder(BASE_DATA_DIR);
   const { projects, writable, found, byMeaning, recent, related } = await withStore(async db => {
-    const projects = await allowedProjectIds(db, user);
+    const allowed = await allowedProjectIds(db, user);
+    const projects = opts.view && !opts.everywhere ? [opts.view] : allowed;
     const writable = await notableProjects(db, user);
     const ceiling = COPY_DESTINATION.ceiling;
     const found = q ? await searchMemory(db, { query: q, projectIds: projects, ceiling, limit: 10 }, embedder) : undefined;
@@ -623,21 +731,24 @@ async function memoryView(user: string, opts: { q?: string; project?: string; re
       `select id, project_id, title, body, updated_at from documents where project_id = any($1::text[]) and id like '%-メモ-%' order by updated_at desc limit 15`, [projects]);
     return { projects, writable, found, byMeaning: !!embedder, recent, related };
   });
-  const chosen = opts.project && writable.includes(opts.project) ? opts.project : writable[0];
+  const chosen = [opts.view, opts.project].find(p => p && writable.includes(p)) ?? writable[0];
   const options = writable.map(p => `<option value="${esc(p)}"${p === chosen ? ' selected' : ''}>${esc(p)}</option>`).join('');
   const jot = !FOLDER
     ? '<p class="note">メモを残すには、拡張機能の設定で資料フォルダを選んでください（いまはデモの資料を表示しています）。</p>'
     : writable.length
       ? `<form method="post" action="/memory/keep">${tokenField}
 <textarea class="memo-in" name="text" required maxlength="4000" placeholder="思いつき、学んだこと、会話の断片、資料の要点など、何でも"></textarea>
-<select name="project">${options}</select> <select name="kind"><option>メモ</option><option>思いつき</option><option>学び</option><option>資料の要点</option></select> <button>残す</button>
+${opts.view && chosen === opts.view ? `<input type="hidden" name="project" value="${esc(chosen)}">` : `<select name="project">${options}</select>`} <select name="kind"><option>メモ</option><option>思いつき</option><option>学び</option><option>資料の要点</option></select> <button>残す</button>
 <span class="note">確認なしで、すぐ案件のフォルダに日付つきで残ります。決め事にはなりません。</span></form>`
       : '<p class="note">メモを残せる案件がありません（案件のメンバーか承認する人になると残せます）。</p>';
   const notReady = byMeaning ? '' : '<p class="warn">意味で探す準備中です（初めて使うときに、このパソコンに約120MBのモデルを取ってきます）。いまは言葉の一致で探しています。</p>';
   const canPropose = (pid: string) => writable.includes(pid) || projects.includes(pid);
   let results = '';
   if (found) {
-    results = `<h2>「${esc(q)}」で見つかったもの</h2>${notReady}
+    const other = opts.view
+      ? `<p class="note">${opts.everywhere ? `すべての案件から探しました。<a href="/memory?q=${encodeURIComponent(q!)}">この案件だけにする</a>` : `この案件の中だけを探しました。<a href="/memory?q=${encodeURIComponent(q!)}&amp;all=1">すべての案件から探す</a>`}</p>`
+      : '';
+    results = `<h2>「${esc(q)}」で見つかったもの</h2>${other}${notReady}
 ${found.hits.length ? `<ul class="cards">${found.hits.map(h => hitCard(h, canPropose(h.projectId))).join('')}</ul>` : '<p>見つかりませんでした。</p>'}
 ${found.hits.some(h => h.old.length) ? '<p class="note">［旧い］は、そのあとの決め事で古くなったものです。今の決め事は、付いている説明と「現行の決定」のタブにあります。</p>' : ''}`;
   } else {
@@ -727,6 +838,19 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         res.end(ctx ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: ctx.slice(0, 9500) } }) : '{}');
         return;
       }
+      // The project the page is narrowed to; one that is gone, or not this person's, falls back to all of them.
+      // The pages about the team or this computer do not use it, and must not open the store for it: deleting this
+      // computer's data would otherwise make it again at once.
+      const settings = SETTING_TABS.some(t => url.pathname === t[0] || url.pathname.startsWith(`${t[0]}/`));
+      const asked = settings ? '' : askedView(req, url);
+      let projects = settings ? [] : await withStore(db => projectRows(db, user));
+      let view = projects.some(p => p.id === asked) ? asked : undefined;
+      if (!settings && url.searchParams.has('view')) res.setHeader('set-cookie', viewCookie(view ?? ''));
+      const page = async (path: string, body: string, message?: string) => {
+        // After a button, the counts above the tabs are counted again.
+        if (req.method === 'POST' && !settings) projects = await withStore(db => projectRows(db, user));
+        html(res, shell(user, path, body, message, projects, view));
+      };
       if (req.method === 'POST') {
         const f = new URLSearchParams(await readBody(req));
         const origin = req.headers.origin;
@@ -734,57 +858,65 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         const act = async (fn: () => Promise<string>) => { try { return await fn(); } catch (e) { return friendly(e); } };
         if (url.pathname === '/decide') {
           const msg = await act(() => decide(user, f.get('id') ?? '', f.get('do') ?? ''));
-          return html(res, shell(user, '/', await candidatesView(user), msg));
+          return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/decide-all') {
           const msg = await act(() => decideAll(user, f.getAll('id'), f.get('do') ?? 'approve'));
-          return html(res, shell(user, '/', await candidatesView(user), msg));
+          return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/doc-decide') {
           const msg = await act(() => decideFromDoc(user, f.get('project') ?? '', f.get('doc') ?? '', Number(f.get('amount')), f.get('do') ?? ''));
-          return html(res, shell(user, '/', await candidatesView(user), msg));
+          return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/expire') {
           const msg = await act(() => endDecision(user, f.get('id') ?? '', f.get('date') ?? ''));
-          return html(res, shell(user, '/current', await currentView(user), msg));
+          return page('/current', await currentView(user, view), msg);
         }
         if (url.pathname === '/memory/keep') {
           const project = f.get('project') ?? '';
           const text = f.get('text') ?? '';
           let done: { msg: string; docId?: string };
           try { done = await jotFromPage(user, project, text, f.get('kind') ?? ''); } catch (e) { done = { msg: friendly(e) }; }
-          return html(res, shell(user, '/memory', await memoryView(user, { project, related: done.docId ? { text, except: done.docId } : undefined }), done.msg));
+          return page('/memory', await memoryView(user, { project, view, related: done.docId ? { text, except: done.docId } : undefined }), done.msg);
         }
         if (url.pathname === '/memory/propose') {
           const msg = await act(() => proposeFromMemo(user, f));
-          return html(res, shell(user, '/memory', await memoryView(user, { project: f.get('project') ?? undefined }), msg));
+          return page('/memory', await memoryView(user, { view, project: f.get('project') ?? undefined }), msg);
+        }
+        if (url.pathname === '/project/create') {
+          if (!FOLDER) return page('/project', await projectView(user, view), 'デモでは作れません。');
+          const made = createProject(FOLDER, f.get('name') ?? '', folderProjectIds());
+          const id = 'id' in made ? made.id : made.exists;
+          if (id) { view = id; res.setHeader('set-cookie', viewCookie(id)); }
+          return page('/project', await projectView(user, view), 'id' in made ? `案件「${made.id}」を作りました。` : made.error);
         }
         if (url.pathname === '/team') {
           const msg = await act(() => changeTeam(user, f.get('do') ?? '', f.get('name') ?? ''));
-          return html(res, shell(user, '/team', await teamView(user), msg));
+          return page('/team', await teamView(user), msg);
         }
         if (url.pathname === '/connect') {
           let msg: string;
           try { msg = connect(f.get('client') ?? '', f.get('do') ?? ''); } catch (e) { msg = friendly(e); }
-          return html(res, shell(user, '/connect', connectView(), msg));
+          return page('/connect', connectView(), msg);
         }
         if (url.pathname === '/data/clear') {
           const msg = await act(() => clearData(f.get('ok') === '1'));
-          return html(res, shell(user, '/data', dataView(), msg));
+          return page('/data', dataView(), msg);
         }
         res.writeHead(404).end();
         return;
       }
       switch (url.pathname) {
-        case '/current': return html(res, shell(user, '/current', await currentView(user)));
-        case '/memory': return html(res, shell(user, '/memory', await memoryView(user, { q: url.searchParams.get('q') ?? undefined, project: url.searchParams.get('project') ?? undefined })));
-        case '/team': return html(res, shell(user, '/team', await teamView(user)));
-        case '/copy': return html(res, shell(user, '/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined)));
-        case '/connect': return html(res, shell(user, '/connect', connectView()));
-        case '/log': return html(res, shell(user, '/log', await logView()));
-        case '/update': return html(res, shell(user, '/update', await updateView()));
-        case '/data': return html(res, shell(user, '/data', dataView()));
-        default: return html(res, shell(user, '/', await candidatesView(user)));
+        case '/project': return page('/project', await projectView(user, view));
+        case '/current': return page('/current', await currentView(user, view));
+        case '/memory': return page('/memory', await memoryView(user, { view, everywhere: url.searchParams.get('all') === '1', q: url.searchParams.get('q') ?? undefined, project: url.searchParams.get('project') ?? undefined }));
+        case '/team': return page('/team', await teamView(user));
+        case '/copy': return page('/copy', await copyView(user, url.searchParams.get('project') || undefined, url.searchParams.get('q') ?? undefined, url.searchParams.has('project') ? undefined : view));
+        case '/connect': return page('/connect', connectView());
+        case '/log': return page('/log', await logView(view));
+        case '/update': return page('/update', await updateView());
+        case '/data': return page('/data', dataView());
+        default: return page('/', await candidatesView(user, view, projects));
       }
     } catch (e) {
       onError(e);
