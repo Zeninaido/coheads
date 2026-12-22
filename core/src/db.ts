@@ -123,6 +123,9 @@ export async function migrate(db: Db) {
     alter table decisions add column if not exists replaced_by jsonb;
     -- The day it was decided, when it differs from the day it starts or was approved (SC-51).
     alter table decisions add column if not exists decided_on date;
+    -- Who raised the candidate ('ai' or 'person'), and what the approver wrote on approving or rejecting it (SC-53).
+    alter table decisions add column if not exists origin text;
+    alter table decisions add column if not exists outcome_note text;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,
@@ -156,6 +159,6 @@ export async function migrate(db: Db) {
 
 export async function reset(db: Db) {
   // Including what the shared-folder replay remembers, so a reset store reads the folder again from the start.
-  await db.exec('drop table if exists shared_events_applied, shared_approver_changes, shared_versions, document_files, access_log, project_contacts, decision_events, open_items, decisions, documents, relation_tuples, projects, workspaces cascade');
+  await db.exec('drop table if exists shared_replay_format, shared_events_applied, shared_approver_changes, shared_versions, document_files, access_log, project_contacts, decision_events, open_items, decisions, documents, relation_tuples, projects, workspaces cascade');
   await migrate(db);
 }

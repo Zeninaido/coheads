@@ -72,13 +72,15 @@ describe('メモと検索', () => {
     expect(bundle).toContain('候補にしていません');
     expect(existsSync(join(root, '.coheads', 'events')) ? events('proposed') : []).toHaveLength(0);
 
+    expect(await post('/memory/propose', { project: P, doc, label: '画面の色', text: '承認ページの画面の色は青のまま' })).toContain('理由を一言入れてください');
     const ok = await post('/memory/propose', { project: P, doc, label: '画面の色', text: '承認ページの画面の色は青のまま', reason: '緑は目が疲れる' });
     expect(ok).toContain('候補にしました');
     const [ev] = events('proposed');
     expect(ev.label).toBe('画面の色');
     expect(ev.value).toEqual({ type: 'text', text: '承認ページの画面の色は青のまま' });
     expect(ev.sources[0].uri).toBe(doc);
-    expect(ev.reason.text).toBe('緑は目が疲れる');
+    expect(ev.reason).toEqual({ text: '緑は目が疲れる' }); // the person's own words, not the note's
+    expect(ev.origin).toBe('person');
     expect(await get('/')).toContain('画面の色');
   }, 30000);
 

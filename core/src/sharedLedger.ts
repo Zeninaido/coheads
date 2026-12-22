@@ -14,9 +14,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from './db';
-import { approve, expire, propose, reject, replace } from './ledger';
+import { approve, cleanNote, expire, propose, reject, replace } from './ledger';
 import { grant } from './permissions';
-import type { Classification, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
+import type { Classification, DecisionOrigin, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
 
 export type LedgerEvent =
   | { v: 1; type: 'proposed'; at: string; by: string; decisionId: string; projectId: string; topicKey: string; label: string;
@@ -26,8 +26,10 @@ export type LedgerEvent =
       /** Optional (SC-51): the day it was decided, apart from the day it starts to apply. */
       decidedOn?: ISODate;
       /** Optional (#82): approved decisions on other topics this candidate replaces. */
-      replaces?: string[] }
-  | { v: 1; type: 'approved'; at: string; by: string; decisionId: string }
+      replaces?: string[];
+      /** Optional (SC-53): picked up by the AI, or put forward by a person. */
+      origin?: DecisionOrigin }
+  | { v: 1; type: 'approved'; at: string; by: string; decisionId: string; note?: string } // note: SC-53
   | { v: 1; type: 'rejected'; at: string; by: string; decisionId: string; note?: string }
   | { v: 1; type: 'expired'; at: string; by: string; decisionId: string; validTo: string; note?: string } // ended, no replacement (#10)
   // Replaced by approved decisions on other topics: one that held several, split one per decision (#82). Not deleted.
@@ -44,6 +46,9 @@ const NEWER = 'newer version: ';
 const WAITING = 'waiting for candidate: ';
 // A record of a project whose folder has not arrived (sync brings a new project's records before its folder).
 const NO_PROJECT = 'unknown project ';
+// Raised when this version keeps something from the records that earlier ones skipped (2: origin and comments, SC-53),
+// so a store filled by an earlier version reads the folder again once.
+const REPLAY_FORMAT = 2;
 
 const dirs = (root: string) => ({ base: join(root, '.coheads'), events: join(root, '.coheads', 'events') });
 
@@ -74,7 +79,8 @@ function listEvents(root: string): string[] {
 async function ensureTables(db: Db) {
   await db.exec(`create table if not exists shared_events_applied (name text primary key, ok boolean not null, note text);
     create table if not exists shared_approver_changes (seq serial primary key, at text not null, by text not null, kind text not null, who text not null);
-    create table if not exists shared_versions (name text primary key, version text not null, at text not null);`);
+    create table if not exists shared_versions (name text primary key, version text not null, at text not null);
+    create table if not exists shared_replay_format (v int not null);`);
 }
 
 /** The approver list now: team.json (older form) as the start, then every accepted change in order. Empty = every member. */
@@ -144,11 +150,12 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     await propose(db, { id: ev.decisionId, at, trusted: true, projectId: ev.projectId, topicKey: ev.topicKey, label: ev.label,
       value: ev.value, validFrom: ev.validFrom, decidedOn: /^\d{4}-\d{2}-\d{2}$/.test(ev.decidedOn ?? '') ? ev.decidedOn : undefined, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by },
       reason: typeof ev.reason?.text === 'string' && ev.reason.text.trim() ? { text: ev.reason.text.trim().slice(0, 300), docId: ev.reason.docId, title: ev.reason.title } : undefined,
+      origin: ev.origin === 'ai' || ev.origin === 'person' ? ev.origin : undefined,
       replaces: Array.isArray(ev.replaces) ? ev.replaces.filter((x): x is string => typeof x === 'string') : undefined });
   } else if (ev.type === 'approved') {
-    await approve(db, ev.decisionId, ev.by, at);
+    await approve(db, ev.decisionId, ev.by, at, cleanNote(ev.note));
   } else if (ev.type === 'rejected') {
-    await reject(db, ev.decisionId, ev.by, ev.note, at);
+    await reject(db, ev.decisionId, ev.by, cleanNote(ev.note), at);
   } else if (ev.type === 'expired') {
     await expire(db, ev.decisionId, ev.by, String(ev.validTo ?? ''), ev.note, at);
   } else if (ev.type === 'replaced') {
@@ -193,7 +200,9 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
   // Records of a project whose folder is here now: replay so its candidates and approvals appear (SC-51).
   const folderCame = (await db.query<{ note: string }>(`select note from shared_events_applied where note like $1`, [NO_PROJECT + '%']))
     .some(r => projectIds.includes(r.note.slice(NO_PROJECT.length)));
-  let replay = !isPrefix || nowKnown || folderCame;
+  const [format] = await db.query<{ v: number }>('select max(v)::int as v from shared_replay_format');
+  const olderStore = (format?.v ?? 0) < REPLAY_FORMAT;
+  let replay = !isPrefix || nowKnown || folderCame || (olderStore && applied.length > 0);
   let events = replay ? [] : parse(names.slice(applied.length));
   if (!replay) {
     // An approval waiting for its candidate, and the candidate is among the new files (#61): replay so it applies.
@@ -222,6 +231,7 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
     if (note) refused.push({ name: n, reason: note });
     await db.query('insert into shared_events_applied values ($1, $2, $3)', [n, !note, note ?? null]);
   }
+  if (olderStore) await db.query('insert into shared_replay_format values ($1)', [REPLAY_FORMAT]);
   return { applied: events.length, refused };
 }
 

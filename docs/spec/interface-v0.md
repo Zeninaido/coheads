@@ -194,6 +194,7 @@ interface DecisionView {
   approvedAt?: ISODateTime;
   sources: SourceRef[];
   reason?: DecisionReason;                 // SC-30
+  outcomeNote?: string;                    // SC-53。承認した人のコメント
   retiredReason?: 'superseded' | 'expired'; // SC-39。expired は置き換えなしで終わらせたもの
 }
 
@@ -340,6 +341,20 @@ interface DecisionReason {
 //   validFrom（いつから効くか）、approvedAt（チームで承認した時刻）とは別。AI には「<決めた日>に決定、<適用開始日>から有効」と渡す（同じ日なら省く）。
 // severalDecisions：英数字どうしをつなぐ「/」（PO/QA、iOS/Android、12/1）は、決め事の並びと見ない。
 // 共有フォルダ：案件のフォルダより先に届いた記録は、フォルダが来たときに読み直す。
+```
+
+承認の理由とコメント（SC-53）：
+
+```ts
+type DecisionOrigin = 'ai' | 'person';   // AI が会話や資料から拾った／人が出した
+// Decision に origin?: DecisionOrigin と outcomeNote?: string（承認・却下した人のコメント、300字まで）。前の記録にはない。
+// 候補の SourceRef に quote?: string（根拠の元の文）。
+// propose_decision(s) に raised_by?: 'ai' | 'person'（省略時 ai）と quote。
+//   ai：source と quote が必須。source が doc: なら、quote が資料の本文になければ記録しない。person：reason が必須。
+// 共有フォルダの記録（v は 1 のまま、どれも任意）：proposed に origin、approved に note（rejected の note は前からある）。
+// 台帳：approve(decisionId, approverId, at?, note?)。noteNeeded(decision, action, by) は、コメントが必須かを返す：
+//   承認＝理由がないとき。却下＝origin が person で、出した人と却下する人が違うとき。
+//   確かめるのは承認ページ。approve／reject と記録の読み込みでは確かめない（前の版の記録も読むため）。
 ```
 
 これまでの経緯（SC-29）：

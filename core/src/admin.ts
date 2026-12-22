@@ -1,8 +1,8 @@
 // Approver-side CLI for the local demo. Approval lives here, never in the AI-facing tools.
 //   bun run admin status
 //   bun run admin propose --label 提案価格 --yen 130000 [--period monthly|yearly|one_time] [--tax excluded|included] [--from 2026-12-01] [--project a-sha] [--as sato]
-//   bun run admin approve <id先頭8文字> [--as sato]
-//   bun run admin reject <id先頭8文字> [--as sato]
+//   bun run admin approve <id先頭8文字> [--as sato] [--note コメント]
+//   bun run admin reject <id先頭8文字> [--as sato] [--note コメント]
 //   bun run admin contact --project a-sha --name 田中 [--org 株式会社エー]
 //   bun run admin log [--n 20]
 //   bun run admin context "A社の提案価格は？" [--as suzuki] [--ceiling internal]
@@ -65,10 +65,10 @@ async function main() {
       });
       console.log(`候補を登録しました：${d.id.slice(0, 8)}`);
     } else if (cmd === 'approve') {
-      const d = await approve(db, await resolveId(db, args[0]), as);
+      const d = await approve(db, await resolveId(db, args[0]), as, new Date(), flags.note);
       console.log(`承認しました：${d.label} ${formatValue(d.value)}（${d.validFrom}から有効）`);
     } else if (cmd === 'reject') {
-      await reject(db, await resolveId(db, args[0]), as);
+      await reject(db, await resolveId(db, args[0]), as, flags.note);
       console.log('却下しました');
     } else if (cmd === 'contact') {
       // bun run admin contact --project a-sha --name 田中 [--org 株式会社エー]

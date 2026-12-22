@@ -43,19 +43,19 @@ describe('1件に複数の決め事', () => {
       expect(r.content[0].text).toStartWith('記録していません。1件の候補に複数の決め事が入っています（箇条書きで2つの決め事が並んでいる）。');
       expect(r.content[0].text).toContain('分けて出し直してください');
       expect(events()).toHaveLength(1); // only the one written above
-      const ok: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '連載の頻度', text: '月2回出す' } });
+      const ok: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '連載の頻度', text: '月2回出す', source: '12/20 の会話', quote: '月2回にしよう' } });
       expect(ok.content[0].text).toStartWith('候補として登録しました');
       expect(events()).toHaveLength(2);
 
       // Changing one part (b) of a decision that holds several, on its own topic, would drop a and c too.
-      const same: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '進め方', text: '1回2000字' } });
+      const same: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '進め方', text: '1回2000字', source: '12/20 の会話', quote: '1回2000字にする' } });
       expect(same.content[0].text).toContain('同じ論点の現行の決定「進め方」には、複数の決め事が入っています');
       expect(same.content[0].text).toContain('replaces に「進め方」を入れて');
-      const part: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '長さ', text: '1回2000字', replaces: ['進め方'] } });
+      const part: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '長さ', text: '1回2000字', replaces: ['進め方'], source: '12/20 の会話', quote: '1回2000字にする' } });
       expect(part.content[0].text).toStartWith('候補として登録しました');
       expect(part.content[0].text).toContain('変えないものも、それぞれ replaces を付けた候補にしてください');
       expect(events().map(e => e.label + ':' + JSON.stringify(e.replaces ?? null))).toContain('長さ:["abc"]');
-      const unknown: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '長さ', text: '1回2000字', replaces: ['ない名前'] } });
+      const unknown: any = await client.callTool({ name: 'propose_decision', arguments: { project: '開発', label: '長さ', text: '1回2000字', replaces: ['ない名前'], source: '12/20 の会話', quote: '1回2000字にする' } });
       expect(unknown.content[0].text).toStartWith('記録していません。replaces の「ない名前」');
     } finally { await client.close(); }
   }, 30000);

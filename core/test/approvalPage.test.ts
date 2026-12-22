@@ -227,7 +227,7 @@ describe('approval page (several at once, by choice)', () => {
         for (const [k, v] of fields) body.append(k, v);
         return fetch(`http://127.0.0.1:${p}${path}`, { method: 'POST', body }).then(r => r.text());
       };
-      let after = await post('/decide-all', [['do', 'approve'], ['id', ids[0]], ['id', ids[1]], ['id', 'no-such-id']]);
+      let after = await post('/decide-all', [['do', 'approve'], ['note', '定例で確かめた'], ['id', ids[0]], ['id', ids[1]], ['id', 'no-such-id']]);
       expect(after).toContain('2件を承認しました。1件は');
       after = await post('/decide-all', [['do', 'reject'], ['id', ids[2]], ['id', ids[3]]]);
       expect(after).toContain('2件を却下しました。');

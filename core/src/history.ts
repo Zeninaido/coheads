@@ -47,7 +47,7 @@ function decisionText(d: Decision, shownAsCurrent = false): string {
     const value = formatValue(d.value);
     return `チームの決定（${d.label}）：${value.length <= 30 ? value : '内容は現行の決定のとおり'}（${who}${from}）`;
   }
-  const why = d.reason ? `。理由：${d.reason.text}` : '';
+  const why = (d.reason ? `。理由：${d.reason.text}` : '') + (d.outcomeNote ? `。承認した人のコメント（社内向け）：${d.outcomeNote}` : '');
   return `チームの決定（${d.label}）：${formatValue(d.value)}（${who}${from}）${ended}${why}`;
 }
 
@@ -74,7 +74,7 @@ export async function projectHistory(db: Db, projectId: string, ceiling: Classif
     const source = src ? { docId: src.uri, title: src.title } : undefined;
     if (d.approvedAt && (d.status === 'approved' || d.status === 'retired')) entries.push({ date: localDay(d.approvedAt), kind: 'decision', text: decisionText(d, opts.current?.has(d.id)), source });
     else if (d.status === 'candidate') entries.push({ date: localDay(d.recordedAt), kind: 'candidate', text: `承認待ちの候補（${d.label}）：${formatValue(d.value)}（${d.recordedBy.id}が記録。まだ決定ではない）`, source });
-    else if (d.status === 'rejected') entries.push({ date: localDay(d.recordedAt), kind: 'rejected', text: `却下された候補（${d.label}）：${formatValue(d.value)}（決定にはならなかった）`, source });
+    else if (d.status === 'rejected') entries.push({ date: localDay(d.recordedAt), kind: 'rejected', text: `却下された候補（${d.label}）：${formatValue(d.value)}（決定にはならなかった）${d.outcomeNote ? `。却下した人のコメント（社内向け）：${d.outcomeNote}` : ''}`, source });
   }
   const allowed = CLASSIFICATION_ORDER.slice(0, CLASSIFICATION_ORDER.indexOf(ceiling) + 1);
   const docs = await db.query<{ id: string; title: string; updated_at: string; body: string }>(

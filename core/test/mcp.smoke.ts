@@ -20,7 +20,7 @@ const r1: any = await client.callTool({ name: 'get_context', arguments: { reques
 console.log('\n--- get_context ---\n' + r1.content[0].text);
 const r2: any = await client.callTool({ name: 'get_context', arguments: { request: '今日の天気は？' } });
 console.log('\n--- unrelated ---\n' + r2.content[0].text);
-const r3: any = await client.callTool({ name: 'propose_decision', arguments: { project: 'a-sha', label: '納期', text: '2027年1月末', source: '11/25 電話' } });
+const r3: any = await client.callTool({ name: 'propose_decision', arguments: { project: 'a-sha', label: '納期', text: '2027年1月末', source: '11/25 電話', quote: '納期は1月末でお願いします' } });
 const r4: any = await client.callTool({ name: 'get_document', arguments: { id: 'doc:2026-10-28-a-proposal-v1' } });
 console.log('\n--- get_document ---\n' + r4.content[0].text);
 console.log('\n--- propose ---\n' + r3.content[0].text);

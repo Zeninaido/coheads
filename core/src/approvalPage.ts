@@ -11,14 +11,14 @@ import { buildContextPack, docCandidatesFor } from './contextPack';
 import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
-import { approve, expire, localDate, propose, reject } from './ledger';
+import { approve, cleanNote, expire, localDate, noteNeeded, propose, reject } from './ledger';
 import { getEmbedder } from './embed';
 import { noteContent, searchMemory, type MemoryHit } from './memory';
 import { writeNote } from './notes';
 import { createProject } from './projects';
 import { severalDecisions } from './oneDecision';
 import { renderCopyText, renderPasteText } from './renderers/copyText';
-import type { Classification } from './types';
+import type { Classification, DecisionOrigin } from './types';
 import { allowedProjectIds, can } from './permissions';
 import { formatValue } from './normalize';
 import { BASE_DATA_DIR, clearLocalData, FOLDER, folderProjectIds, newerTeamMembers, updateCaution, updateNotice, VERSION, withStore } from './runtime';
@@ -116,6 +116,8 @@ ul.cards{padding:0}ul.cards>li{list-style:none;border:1px solid #ddd;border-radi
 button{font-size:14px;padding:6px 14px;border-radius:6px;border:1px solid #2a6;background:#2a6;color:#fff;cursor:pointer}
 button.sub{background:#fff;color:#a33;border-color:#a33}button.danger{background:#a33;border-color:#a33}
 .msg{background:#eef7ee;padding:8px 12px;border-radius:6px}.warn{background:#fff6e5;padding:8px 12px;border-radius:6px}
+.from{display:inline-block;padding:0 8px;border-radius:9px;font-size:12px;vertical-align:middle;background:#e8eef5;color:#356}.from.person{background:#fdeeda;color:#850}
+input.cmt{width:100%;box-sizing:border-box;margin:0 0 8px}
 .note{color:#777;font-size:13px}input[type=text],input[type=date],select{font-size:14px;padding:5px 8px;border:1px solid #bbb;border-radius:6px}
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #eee;padding:6px 4px;text-align:left;vertical-align:top}
 textarea{width:100%;height:320px;font-size:13px;font-family:ui-monospace,monospace;box-sizing:border-box}
@@ -137,6 +139,37 @@ const pickAll = (form: string) => `<button type="button" class="sub" onclick="do
 const PICK_ALL = pickAll('bulk');
 const BULK_CONFIRM = "var n=document.querySelectorAll('input[form=bulk]:checked').length;if(!n){alert('選ばれた候補がありません。各候補の「選ぶ」にチェックを入れてください。');return false}var a=event.submitter&&event.submitter.value==='reject'?'却下':'承認';return confirm('選んだ'+n+'件を'+a+'します。よろしいですか？')";
 
+// ---- 承認・却下のコメント（SC-53） ----
+
+const ORIGIN: Record<DecisionOrigin, string> = { ai: 'AI が拾った', person: '人が出した' };
+const originMark = (o?: string | null) => (o === 'ai' || o === 'person' ? `<span class="from ${o}">${ORIGIN[o]}</span> ` : '');
+
+/** The comment box beside the two buttons. It is asked for only where noteNeeded() says so; the server checks again. */
+function decideForm(action: string, hidden: string, rejectLabel: string, d: Parameters<typeof noteNeeded>[0], user: string): string {
+  const approveNeeds = noteNeeded(d, 'approve', user), rejectNeeds = noteNeeded(d, 'reject', user);
+  const hint = approveNeeds ? '承認するなら必須：なぜこれを認めるか' : rejectNeeds ? '却下するなら必須：出した人に返す理由' : 'コメント（なくてもよい）';
+  // Enter in the box must not press the first button (approve) by itself.
+  return `<form method="post" action="${action}" onsubmit="return noteOk(event)"${approveNeeds ? ' data-approve="1"' : ''}${rejectNeeds ? ' data-reject="1"' : ''}>${tokenField}${hidden}
+         ${approveNeeds ? '<p class="note">理由がどこにも書かれていません。承認するときは、理由を一言書いてください。</p>' : ''}<input type="text" class="cmt" name="note" maxlength="300" aria-label="コメント" placeholder="${hint}" oninput="this.setCustomValidity('')" onkeydown="if(event.key==='Enter')event.preventDefault()">
+         <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">${rejectLabel}</button></form>`;
+}
+const NOTE_SCRIPT = `<script>function noteOk(e){var b=e.submitter,i=e.target.elements.note;if(b&&e.target.hasAttribute('data-'+b.value)&&!i.value.trim()){i.setCustomValidity(b.value==='approve'?'承認する理由を一言書いてください。':'出した人に返す理由を一言書いてください。');i.reportValidity();return false}return true}</script>`;
+const needsNote = (label: string, action: string) => action === 'approve'
+  ? `まだ承認していません。「${label}」には理由がどこにも書かれていないので、承認する理由を一言書いてください。`
+  : `まだ却下していません。「${label}」は人が出した候補なので、出した人に返す理由を一言書いてください。`;
+
+/** Candidates this person put forward that someone else rejected in the last two weeks, with what they wrote. */
+async function returnedView(user: string, view?: string): Promise<string> {
+  const rows = await withStore(async db => (await db.query<any>(
+    `select d.label, d.value, d.recorded_by, d.outcome_note, e.at, e.by, p.name as project
+     from decisions d join projects p on p.id = d.project_id join decision_events e on e.decision_id = d.id and e.type = 'rejected'
+     where d.status = 'rejected' and d.origin = 'person' and d.project_id = any($1::text[]) and e.at > now() - interval '14 days' order by e.at desc`,
+    [view ? [view] : await allowedProjectIds(db, user)]))
+    .filter(r => parse(r.recorded_by)?.id === user && parse(r.by)?.id !== user));
+  return rows.length ? `<h2>あなたが出して、却下された候補（2週間以内）</h2><ul class="cards">${rows.map(r => `<li><div class="t">${view ? '' : `${esc(r.project)}：`}${esc(r.label)} → ${esc(shownValue(parse(r.value)))}</div>
+      <div class="m">${esc(when(r.at))}に${esc(parse(r.by)?.id)}が却下${r.outcome_note ? `<br>理由：${esc(r.outcome_note)}` : ''}</div></li>`).join('')}</ul>` : '';
+}
+
 /** Cards under a heading per project, or without one when a single project is shown. Rows come sorted by project. */
 function byProject<T>(rows: T[], view: string | undefined, name: (r: T) => string, card: (r: T) => string): string {
   const list = (rs: T[]) => `<ul class="cards">${rs.map(card).join('')}</ul>`;
@@ -148,7 +181,7 @@ function byProject<T>(rows: T[], view: string | undefined, name: (r: T) => strin
 async function candidatesView(user: string, view?: string, projects: ProjectRow[] = []): Promise<string> {
   const rows = await withStore(async db => {
     const cands = await db.query<any>(
-      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.decided_on::text as decided_on, d.recorded_at, d.recorded_by, d.sources, d.reason, d.replaces, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.decided_on::text as decided_on, d.recorded_at, d.recorded_by, d.sources, d.reason, d.origin, d.replaces, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' and d.project_id = any($1::text[]) order by p.name, d.recorded_at`, [view ? [view] : await allowedProjectIds(db, user)]);
     const out = [];
     for (const c of cands) {
@@ -165,13 +198,13 @@ async function candidatesView(user: string, view?: string, projects: ProjectRow[
   const card = (r: any) => {
     const by = parse(r.recorded_by)?.id ?? '';
     const src = (parse(r.sources) ?? []).map((s: any) => s.title ?? s.uri).join('、');
+    const quotes = (parse(r.sources) ?? []).map((s: any) => s.quote).filter(Boolean);
     const buttons = r.mine
-      ? `<form method="post" action="/decide">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
-         <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">却下する</button></form>`
+      ? decideForm('/decide', `<input type="hidden" name="id" value="${esc(r.id)}">`, '却下する', { origin: r.origin, reason: parse(r.reason), recordedBy: by }, user)
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     const pick = bulk && r.mine ? `<label class="pick"><input type="checkbox" name="id" value="${esc(r.id)}" form="bulk"> 選ぶ</label> ` : '';
-    return `<li><div class="t">${pick}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">${r.decided_on ? `決めた日：${esc(r.decided_on)}／` : ''}適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
+    return `<li><div class="t">${pick}${originMark(r.origin)}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
+      <div class="m">${r.decided_on ? `決めた日：${esc(r.decided_on)}／` : ''}適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${quotes.map((q: string) => `<br>元の文：「${esc(q)}」`).join('')}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記載なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
   };
   const items = byProject(rows, view, r => r.project, card);
   const fromDocs = await docCandidatesView(user, view);
@@ -181,13 +214,16 @@ async function candidatesView(user: string, view?: string, projects: ProjectRow[
     ? `<form id="bulk" method="post" action="/decide-all" onsubmit="${BULK_CONFIRM}">${tokenField}
        <p class="note">ふだんは1件ずつ、内容を読んで承認・却下してください。いくつかまとめるときは、下の各候補の「選ぶ」にチェックを入れてから押します。</p>
        ${PICK_ALL}
+       <p><input type="text" class="cmt" name="note" maxlength="300" aria-label="まとめて付けるコメント" placeholder="選んだ候補すべてに付けるコメント" onkeydown="if(event.key==='Enter')event.preventDefault()"><br><span class="note">空のままだと、理由のない候補は承認されずに残ります。</span></p>
        <button name="do" value="approve">選んだ候補を承認する</button> <button name="do" value="reject" class="sub">選んだ候補を却下する</button></form>`
     : '';
   return `<h1>承認待ちの決定</h1>
+${NOTE_SCRIPT}
 ${all}
 ${elsewhere.length ? `<p class="note">ほかの案件の承認待ち：${elsewhere.map(p => `<a href="/?view=${encodeURIComponent(p.id)}">${esc(p.name)}（${p.pending}件）</a>`).join('、')}</p>` : ''}
 ${items ? items : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
 ${fromDocs}
+${await returnedView(user, view)}
 <p class="note">承認すると、その決定が「現行」になり、同じ論点の古い決定は失効します。${FOLDER ? 'チームの共有フォルダにも記録され、同期されると、ほかのメンバーの AI にも届きます。' : ''}</p>`;
 }
 
@@ -214,10 +250,10 @@ async function docCandidatesView(user: string, view?: string): Promise<string> {
   if (!rows.length) return '';
   const items = rows.map(({ c, project, mine }) => {
     const buttons = mine
-      ? `<form method="post" action="/doc-decide">${tokenField}<input type="hidden" name="project" value="${esc(c.projectId)}"><input type="hidden" name="doc" value="${esc(c.draft.sourceDocId)}"><input type="hidden" name="amount" value="${c.draft.amount}">
-         <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">候補にしない</button></form>`
+      ? decideForm('/doc-decide', `<input type="hidden" name="project" value="${esc(c.projectId)}"><input type="hidden" name="doc" value="${esc(c.draft.sourceDocId)}"><input type="hidden" name="amount" value="${c.draft.amount}">`,
+        '候補にしない', { origin: 'ai', reason: c.draft.reason ? { text: c.draft.reason } : undefined }, user)
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
-    return `<li><div class="t">${esc(project)}：${esc(c.current.label)}</div>
+    return `<li><div class="t">${originMark('ai')}${esc(project)}：${esc(c.current.label)}</div>
 <table><tr><th>現行</th><th>資料の金額</th><th>有効日</th></tr>
 <tr><td>${esc(shownValue(c.current.value))}</td><td><b>${esc(draftValue(c))}</b></td><td>${esc(c.draft.validFrom ?? '資料に記載なし（承認した日から）')}</td></tr></table>
 <div class="m">出典：${esc(c.docDate)}の「${esc(c.draft.sourceTitle)}」<br>該当行：${esc(c.line)}${c.draft.reason ? `<br>理由（資料の記載）：${esc(c.draft.reason)}` : ''}${c.draft.approverInDoc ? `<br>資料に書かれた承認者：${esc(c.draft.approverInDoc)}（資料の記載です。チームの承認にはなりません）` : ''}</div>${buttons}</li>`;
@@ -227,30 +263,33 @@ async function docCandidatesView(user: string, view?: string): Promise<string> {
 <ul class="cards">${items}</ul>`;
 }
 
-async function decideFromDoc(user: string, projectId: string, docId: string, amount: number, action: string): Promise<string> {
+async function decideFromDoc(user: string, projectId: string, docId: string, amount: number, action: string, note?: string): Promise<string> {
   const found = (await allDocCandidates(user)).find(r => r.c.projectId === projectId && r.c.draft.sourceDocId === docId && r.c.draft.amount === amount);
   if (!found) return 'その候補は見つかりませんでした。資料が変わったか、すでに承認または却下されています。';
   if (!found.mine) return friendly(new Error('not an approver'));
   const { c } = found;
+  if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
+  if (!note && noteNeeded({ origin: 'ai', reason: c.draft.reason ? { text: c.draft.reason } : undefined }, action, user)) return needsNote(c.current.label, action);
   return withStore(async db => {
     const [doc] = await db.query<{ updated_at: string }>('select updated_at from documents where id = $1', [docId.replace(/^doc:/, '')]);
     const fields = {
       projectId, topicKey: c.topicKey, label: c.current.label,
       value: { type: 'money' as const, amount: c.draft.amount, currency: 'JPY' as const, period: c.draft.period, tax: c.draft.tax },
       validFrom: c.draft.validFrom,
-      sources: [{ adapterId: 'folder', uri: docId, title: c.draft.sourceTitle, updatedAt: doc ? new Date(doc.updated_at).toISOString() : undefined }],
+      sources: [{ adapterId: 'folder', uri: docId, title: c.draft.sourceTitle, updatedAt: doc ? new Date(doc.updated_at).toISOString() : undefined, quote: c.line.slice(0, 300) }],
+      origin: 'ai' as const,
       ...(c.draft.reason ? { reason: { text: c.draft.reason, docId, title: c.draft.sourceTitle } } : {}),
     };
     const at = new Date();
     const id = randomUUID();
     if (FOLDER) {
       await recordAndApply(db, FOLDER, { v: 1, type: 'proposed', at: at.toISOString(), by: user, decisionId: id, ...fields } as any, folderProjectIds());
-      const ev = { v: 1 as const, type: action === 'approve' ? 'approved' as const : 'rejected' as const, at: new Date(at.getTime() + 1).toISOString(), by: user, decisionId: id };
+      const ev = { v: 1 as const, type: action === 'approve' ? 'approved' as const : 'rejected' as const, at: new Date(at.getTime() + 1).toISOString(), by: user, decisionId: id, ...(note ? { note } : {}) };
       await recordAndApply(db, FOLDER, ev, folderProjectIds());
     } else {
       await propose(db, { ...fields, id, by: { type: 'user', id: user }, at } as any);
-      if (action === 'approve') await approve(db, id, user, new Date(at.getTime() + 1));
-      else await reject(db, id, user, undefined, new Date(at.getTime() + 1));
+      if (action === 'approve') await approve(db, id, user, new Date(at.getTime() + 1), note);
+      else await reject(db, id, user, note, new Date(at.getTime() + 1));
     }
     return action === 'approve'
       ? `「${c.current.label}」を${draftValue(c)}で承認しました。`
@@ -258,18 +297,22 @@ async function decideFromDoc(user: string, projectId: string, docId: string, amo
   });
 }
 
-async function decide(user: string, id: string, action: string): Promise<string> {
+async function decide(user: string, id: string, action: string, note?: string): Promise<string> {
+  if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
   return withStore(async db => {
-    const [d] = await db.query<any>('select label from decisions where id = $1', [id]);
+    const [d] = await db.query<any>('select label, status, origin, reason, recorded_by, project_id from decisions where id = $1', [id]);
     if (!d) return 'その候補は見つかりませんでした。';
+    // Someone who may not approve is told that, not asked for a comment.
+    if (!note && d.status === 'candidate' && await can(db, user, 'approver', d.project_id)
+      && noteNeeded({ origin: d.origin, reason: parse(d.reason), recordedBy: parse(d.recorded_by)?.id }, action, user)) return needsNote(d.label, action);
     const at = new Date();
     if (FOLDER) {
       const ev = action === 'approve'
-        ? { v: 1 as const, type: 'approved' as const, at: at.toISOString(), by: user, decisionId: id }
-        : { v: 1 as const, type: 'rejected' as const, at: at.toISOString(), by: user, decisionId: id };
+        ? { v: 1 as const, type: 'approved' as const, at: at.toISOString(), by: user, decisionId: id, ...(note ? { note } : {}) }
+        : { v: 1 as const, type: 'rejected' as const, at: at.toISOString(), by: user, decisionId: id, ...(note ? { note } : {}) };
       await recordAndApply(db, FOLDER, ev, folderProjectIds());
-    } else if (action === 'approve') await approve(db, id, user, at);
-    else await reject(db, id, user, undefined, at);
+    } else if (action === 'approve') await approve(db, id, user, at, note);
+    else await reject(db, id, user, note, at);
     return `「${d.label}」を${action === 'approve' ? '承認' : '却下'}しました。`;
   });
 }
@@ -292,7 +335,7 @@ async function oneProject(user: string, id: string): Promise<string> {
          and (valid_from is null or valid_from <= $2::date) and (valid_to is null or valid_to > $2::date) order by label`, [id, today]);
     const [{ n }] = await db.query<{ n: number }>(`select count(*)::int as n from decisions where project_id = $1 and status = 'candidate'`, [id]);
     const changes = await db.query<any>(
-      `select e.at, e.type, d.label, d.value from decision_events e join decisions d on d.id = e.decision_id where d.project_id = $1 order by e.at desc, e.seq desc limit 8`, [id]);
+      `select e.at, e.type, e.by, e.note, d.label, d.value from decision_events e join decisions d on d.id = e.decision_id where d.project_id = $1 order by e.at desc, e.seq desc limit 8`, [id]);
     const notes = await db.query<{ title: string; updated_at: string }>(
       `select title, updated_at from documents where project_id = $1 order by updated_at desc, id limit 3`, [id]);
     return { name: p?.name ?? id, now, pending: n, changes, notes };
@@ -303,7 +346,7 @@ ${waiting ? `<p class="warn">承認待ちが${waiting}件あります。<a href=
 <h2>今の決め事（${now.length}件）</h2>
 ${now.length ? `<ul class="plain">${now.map(d => `<li>${esc(d.label)}：<b>${esc(shownValue(parse(d.value)))}</b> <span class="note">${esc(d.valid_from ?? '')}から</span></li>`).join('')}</ul>` : '<p>まだありません。AI との会話で決まったことを候補にして、承認すると、ここに並びます。</p>'}
 <h2>最近変わったこと</h2>
-${changes.length ? `<ul class="plain">${changes.map(c => `<li><span class="note">${esc(when(c.at))}</span> ${esc(c.label)}：${esc(CHANGED[c.type] ?? c.type)}</li>`).join('')}</ul>` : '<p>まだありません。</p>'}
+${changes.length ? `<ul class="plain">${changes.map(c => `<li><span class="note">${esc(when(c.at))}</span> ${esc(c.label)}：${esc(CHANGED[c.type] ?? c.type)}${c.note && (c.type === 'approved' || c.type === 'rejected') ? `<br><span class="note">${esc(parse(c.by)?.id)}のコメント：${esc(c.note)}</span>` : ''}</li>`).join('')}</ul>` : '<p>まだありません。</p>'}
 <h2>新しいメモと資料</h2>
 ${notes.length ? `<ul class="plain">${notes.map(n => `<li><span class="note">${esc(localDate(new Date(n.updated_at)))}</span> ${esc(n.title)}</li>`).join('')}</ul><p><a href="/memory">メモを残す・探す</a></p>` : '<p>まだありません。<a href="/memory">メモを残す</a></p>'}`;
 }
@@ -333,7 +376,7 @@ async function currentView(user: string, view?: string): Promise<string> {
   const rows = await withStore(async db => {
     const ids = view ? [view] : await allowedProjectIds(db, user);
     const ds = await db.query<any>(
-      `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.decided_on::text as decided_on, d.reason, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.decided_on::text as decided_on, d.reason, d.origin, d.outcome_note, d.approved_by, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id
        where d.project_id = any($1::text[]) and d.approved_at is not null and d.status in ('approved', 'retired')
        order by p.name, d.label`, [ids]);
@@ -347,7 +390,7 @@ async function currentView(user: string, view?: string): Promise<string> {
   const ended = rows.filter(r => r.retired_reason === 'expired' && r.valid_to && r.valid_to <= today).sort((a, b) => b.valid_to.localeCompare(a.valid_to)).slice(0, 10);
   // Under a project's heading the name is not repeated; the short lists below (ending, ended) keep it when all are shown.
   const card = (r: any, extra: string, named = !view) => `<li><div class="t">${named ? `${esc(r.project)}：` : ''}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">${r.decided_on ? `${esc(r.decided_on)}に決定／` : ''}${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `／理由：${esc(parse(r.reason).text)}` : ''}</div>${extra}</li>`;
+      <div class="m">${r.decided_on ? `${esc(r.decided_on)}に決定／` : ''}${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : ''}${r.outcome_note ? `<br>承認した${esc(parse(r.approved_by)?.id ?? '人')}のコメント：${esc(r.outcome_note)}` : ''}</div>${extra}</li>`;
   const endForm = (r: any) => r.mine
     ? `<form method="post" action="/expire" onsubmit="return confirm('「${esc(r.label)}」を、選んだ日で終わらせます。置き換える決定はなく、その日からこの件の現行の決定はなくなります。よろしいですか？')">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
        この日から無効にする：<input type="date" name="date" value="${today}"${r.valid_from ? ` min="${esc(r.valid_from)}"` : ''}> <button class="sub">終わらせる</button></form>`
@@ -369,19 +412,22 @@ async function endDecision(user: string, id: string, date: string): Promise<stri
   });
 }
 
-async function decideAll(user: string, ids: string[], action = 'approve'): Promise<string> {
+async function decideAll(user: string, ids: string[], action = 'approve', note?: string): Promise<string> {
   if (!ids.length) return '選ばれた候補がありません。';
   if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
   const done: string[] = [];
+  const waiting: string[] = [];
   for (const id of ids) {
-    const ok = await withStore(async db => {
-      const [d] = await db.query<any>(`select project_id from decisions where id = $1 and status = 'candidate'`, [id]);
-      return !!d && await can(db, user, 'approver', d.project_id);
+    const state = await withStore(async db => {
+      const [d] = await db.query<any>(`select label, project_id, origin, reason, recorded_by from decisions where id = $1 and status = 'candidate'`, [id]);
+      if (!d || !(await can(db, user, 'approver', d.project_id))) return undefined;
+      return { label: d.label as string, needs: !note && noteNeeded({ origin: d.origin, reason: parse(d.reason), recordedBy: parse(d.recorded_by)?.id }, action, user) };
     });
-    if (ok) { await decide(user, id, action); done.push(id); }
+    if (state?.needs) waiting.push(state.label);
+    else if (state) { await decide(user, id, action, note); done.push(id); }
   }
-  const skipped = ids.length - done.length;
-  return `${done.length}件を${action === 'approve' ? '承認' : '却下'}しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}`;
+  const skipped = ids.length - done.length - waiting.length;
+  return `${done.length}件を${action === 'approve' ? '承認' : '却下'}しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}${waiting.length ? `「${waiting.join('」「')}」は、${action === 'approve' ? '理由がどこにも書かれていない' : '人が出した候補な'}ので残しました。コメントを一言書いてから、もう一度押してください。` : ''}`;
 }
 
 // ---- 承認する人 ----
@@ -704,7 +750,7 @@ function proposeForm(projectId: string, docId: string, snippet: string): string 
 <form method="post" action="/memory/propose">${tokenField}<input type="hidden" name="project" value="${esc(projectId)}"><input type="hidden" name="doc" value="${esc(docId)}">
 <label class="note">論点の名前（例：ChatGPT 対応、提案価格）</label><input type="text" name="label" required maxlength="40">
 <label class="note">決め事（1つだけ。2つ以上なら、1つずつ候補にする）</label><input type="text" name="text" required maxlength="300" value="${esc(draft)}">
-<label class="note">理由（メモに書いてあれば。なければ空のまま）</label><input type="text" name="reason" maxlength="300">
+<label class="note">理由（なぜそう決めるか、一言）</label><input type="text" name="reason" required maxlength="300">
 <button>候補にする</button> <span class="note">承認されるまで決め事にはなりません。</span></form></details>`;
 }
 
@@ -794,6 +840,7 @@ async function proposeFromMemo(user: string, f: URLSearchParams): Promise<string
   const text = (f.get('text') ?? '').trim().slice(0, 300);
   const reason = (f.get('reason') ?? '').trim().slice(0, 300);
   if (!label || !text) return '論点の名前と決め事を入れてください。';
+  if (!reason) return '候補にしていません。なぜそう決めるか、理由を一言入れてください。';
   const several = severalDecisions(label, text);
   if (several) return `候補にしていません。1件に複数の決め事が入っています（${several}）。1つずつ候補にしてください。`;
   return withStore(async db => {
@@ -809,7 +856,9 @@ async function proposeFromMemo(user: string, f: URLSearchParams): Promise<string
       projectId, topicKey, label,
       value: { type: 'text' as const, text },
       sources: [{ adapterId: 'folder', uri: docId, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString() }],
-      ...(reason ? { reason: { text: reason, docId, title: doc.title } } : {}),
+      // The person's own words, typed here: not something the note says.
+      reason: { text: reason },
+      origin: 'person' as const,
     };
     const id = randomUUID();
     if (FOLDER) await recordAndApply(db, FOLDER, { v: 1, type: 'proposed', at: new Date().toISOString(), by: user, decisionId: id, ...fields } as any, folderProjectIds());
@@ -857,15 +906,15 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         if (f.get('t') !== TOKEN || (origin && !HOSTS.some(h => origin === `http://${h}`))) { res.writeHead(403).end('forbidden'); return; }
         const act = async (fn: () => Promise<string>) => { try { return await fn(); } catch (e) { return friendly(e); } };
         if (url.pathname === '/decide') {
-          const msg = await act(() => decide(user, f.get('id') ?? '', f.get('do') ?? ''));
+          const msg = await act(() => decide(user, f.get('id') ?? '', f.get('do') ?? '', cleanNote(f.get('note'))));
           return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/decide-all') {
-          const msg = await act(() => decideAll(user, f.getAll('id'), f.get('do') ?? 'approve'));
+          const msg = await act(() => decideAll(user, f.getAll('id'), f.get('do') ?? 'approve', cleanNote(f.get('note'))));
           return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/doc-decide') {
-          const msg = await act(() => decideFromDoc(user, f.get('project') ?? '', f.get('doc') ?? '', Number(f.get('amount')), f.get('do') ?? ''));
+          const msg = await act(() => decideFromDoc(user, f.get('project') ?? '', f.get('doc') ?? '', Number(f.get('amount')), f.get('do') ?? '', cleanNote(f.get('note'))));
           return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/expire') {
