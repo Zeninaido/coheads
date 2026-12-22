@@ -5,8 +5,8 @@ import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { logAccess } from './audit';
 import { buildContextPack, getDocument } from './contextPack';
-import { propose, resolveProjectId } from './ledger';
-import { excerpt, renderCopyText, renderDocumentText } from './renderers/copyText';
+import { projectNamed, propose, resolveProjectId } from './ledger';
+import { excerpt, renderCopyText, renderDocumentText, unknownProjectText } from './renderers/copyText';
 import { severalDecisions } from './oneDecision';
 import { allowedProjectIds, nameableProjects } from './permissions';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -30,7 +30,7 @@ function recordFatal(where: string, e: unknown) {
 }
 process.on('uncaughtException', e => { recordFatal('uncaughtException', e); process.exit(1); });
 process.on('unhandledRejection', e => { recordFatal('unhandledRejection', e); process.exit(1); });
-import type { Classification, SourceRef } from './types';
+import { withinCeiling, type Classification, type SourceRef } from './types';
 import type { Db } from './db';
 
 // Folder mode: the person who installed Coheads. Demo mode: the fictional member suzuki unless told otherwise.
@@ -116,6 +116,14 @@ async function approversOf(db: Db, projectId: string): Promise<string[]> {
   return (await db.query<{ subject_id: string }>(
     `select subject_id from relation_tuples where relation = 'approver' and resource_type = 'project' and resource_id = $1 order by subject_id`,
     [projectId])).map(r => r.subject_id);
+}
+
+/** The person's project by the name the AI passed, or what to tell the AI when there is none (SC-50). */
+async function namedProject(db: Db, given: string): Promise<{ id: string } | { error: string }> {
+  const mine = await db.query<{ id: string; name: string; aliases: string[]; default_classification: Classification }>(
+    'select id, name, aliases, default_classification from projects where id = any($1::text[]) order by name', [await allowedProjectIds(db, USER)]);
+  const p = projectNamed(mine, given);
+  return p ? { id: p.id } : { error: unknownProjectText(given.trim(), mine.filter(m => withinCeiling(m.default_classification, DESTINATION.ceiling)).map(m => m.name)) };
 }
 
 /** A document id becomes a reference with its title (shown on the approval page); anything else is a note from the conversation. */
@@ -213,7 +221,14 @@ if (!PLAIN) server.registerTool(
   },
   async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason, replaces }) => {
     const msg = await withStore(async db => {
-      project = await resolveProjectId(db, project);
+      const named = await namedProject(db, project);
+      if ('error' in named) {
+        await logAccess(db, {
+          userId: USER, destination: DESTINATION.id, tool: 'propose_decision', request: { project, label, topic_key, text }, returned: { refused: 'unknown project' },
+        });
+        return `記録していません。${named.error}`;
+      }
+      project = named.id;
       // One decision per candidate (#82): a bundle could only be approved or rejected as a whole.
       const several = amount_yen === undefined ? severalDecisions(label, text ?? '') : undefined;
       if (several) {
@@ -367,7 +382,12 @@ if (!PLAIN) server.registerTool(
   async ({ query, project }) => {
     const text = await withStore(async db => {
       const allowed = await allowedProjectIds(db, USER);
-      const ids = project ? [await resolveProjectId(db, project)].filter(id => allowed.includes(id)) : allowed;
+      const named = project?.trim() ? await namedProject(db, project) : undefined;
+      if (named && 'error' in named) {
+        await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'search_memory', request: { query, project }, returned: {} });
+        return named.error;
+      }
+      const ids = named ? [named.id] : allowed;
       const m = await searchMemory(db, { query, projectIds: ids, ceiling: DESTINATION.ceiling }, await getEmbedder(BASE_DATA_DIR));
       await logAccess(db, {
         userId: USER, destination: DESTINATION.id, tool: 'search_memory', projectId: ids.length === 1 ? ids[0] : undefined, request: { query, project },

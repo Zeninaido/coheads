@@ -167,6 +167,7 @@ interface ContextPack {
   generatedAt: ISODateTime;
   workspaceId: string;
   project?: { id: string; name: string; matchedBy: 'alias' | 'hint' | 'search' | 'contact' };
+  unknownProject?: { given: string; known: string[] }; // 指定された名前の案件がないとき（SC-50）。ほかの項目は空
   current: DecisionView[];   // 承認済みで有効なもの
   previous: DecisionView[];  // 失効した旧決定（関係するものだけ）
   open: OpenItem[];          // 未確定の事項

@@ -16,12 +16,19 @@ export function excerpt(text: string, max = 160) {
   return t.length > max ? t.slice(0, max) + '…' : t;
 }
 
+/** What the AI is told when it names a project that does not exist (SC-50). */
+export function unknownProjectText(given: string, known: string[]): string {
+  return `「${given}」という案件はありません。この案件の決定と資料は、まだ何も残っていません。` +
+    (known.length ? `いまある案件：${known.join('、')}。この中に同じ案件があれば、その名前で呼び直してください。なければ、記録がまだないことを利用者に伝えてください。` : 'まだ案件が1つもないことを利用者に伝えてください。');
+}
+
 /**
  * The plain-text Context Pack: what MCP returns and what the copy button pastes into any AI.
  * It states facts and their sources; it does not try to instruct the AI (tool output is not a trusted channel).
  */
 export function renderCopyText(p: ContextPack): string {
   if (!p.project) {
+    if (p.unknownProject) return `【チームの決定】${unknownProjectText(p.unknownProject.given, p.unknownProject.known)}`;
     if (p.cautions.length) return ['【チームの決定】案件を特定できませんでした', ...p.cautions.map(c => `- ${c}`)].join('\n');
     return '（チームの決定：該当する案件はありません）';
   }

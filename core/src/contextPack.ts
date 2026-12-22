@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { aliasMap } from './adapters/folder';
 import { dateTopicOf, describeDateMention, describeMention, findDateConflicts, findDocCandidates, findMoneyConflicts, findOpenLines, moneyTopicOf, type DateConflict, type DocCandidate, type MoneyConflict } from './conflicts';
-import { decisionsFor } from './ledger';
+import { decisionsFor, projectNamed } from './ledger';
 import { formatValue, moneyAmounts, normalize, yen } from './normalize';
 import { allowedProjectIds } from './permissions';
 import { asksForHistory, projectHistory } from './history';
@@ -101,9 +101,15 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
   // 2. Resolve the project from the request (aliases normalized), only among allowed projects.
   const aliases = await aliasMap(db);
   const nq = normalize(req.query, aliases);
-  const projects = await db.query<{ id: string; name: string; workspace_id: string; default_classification: string }>(
-    'select id, name, workspace_id, default_classification from projects where id = any($1::text[])', [allowed]);
-  let project = projects.find(p => p.id === req.projectHint) ?? projects.find(p => !!req.projectHint && p.name === req.projectHint);
+  const projects = await db.query<{ id: string; name: string; aliases: string[]; workspace_id: string; default_classification: Classification }>(
+    'select id, name, aliases, workspace_id, default_classification from projects where id = any($1::text[])', [allowed]);
+  const hint = req.projectHint?.trim();
+  let project = hint ? projectNamed(projects, hint) : undefined;
+  if (hint && !project) {
+    // A project was named and there is none by that name. Guessing one from the rest of the request would hand over
+    // another project's decisions as if they were this one's (SC-50).
+    return { ...base, unknownProject: { given: hint, known: projects.filter(p => withinCeiling(p.default_classification, ceiling)).map(p => p.name).sort() } };
+  }
   let matchedBy: 'alias' | 'hint' | 'contact' | 'search' = 'hint';
   if (!project) {
     project = projects.find(p => nq.includes(normalize(p.name, aliases)));
