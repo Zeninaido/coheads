@@ -38,6 +38,14 @@
     {
       "name": "propose_decision",
       "description": "会話で出た新しい決定を候補として登録する（承認は人が行う）"
+    },
+    {
+      "name": "propose_decisions",
+      "description": "複数の決定を、1件ずつ別々の候補としてまとめて登録する（承認は人が行う）"
+    },
+    {
+      "name": "create_project",
+      "description": "新しい案件を作る"
     }
   ],
   "user_config": {

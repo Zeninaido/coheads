@@ -631,3 +631,17 @@
 - 確かめていないこと：L2 は回していない（この文を受け取った AI が利用者にどう伝えるか）。
 - 注意：いまある案件の名前は、名前が見つからなかったときだけ AI に渡る（毎回の説明文には載せない、SC-45 のまま）。出力先に渡せない区分の案件は載せない。
 - 反映：core/src/ledger.ts（projectNamed）、contextPack.ts、mcp.ts、renderers/copyText.ts。interface-v0（ContextPack.unknownProject）。
+
+## SC-51 新しい案件を AI から始められるようにする（案件を作る、まとめて登録、決めた日、「PO/QA」）
+- 状態：試行中（12/22）
+- 変更：
+  - create_project を足した。資料フォルダの中に案件のフォルダを作る。同じ名前（全角半角・大文字小文字の違いを含む）があれば作らない。フォルダに使えない名前は、理由を返して作らない。
+  - propose_decisions を足した。複数の候補を1回で登録する。1件に1つの決め事（SC-47）は変えない：1つずつ別々の候補になり、同じ決まりで見分け、人が1件ずつ承認・却下する。だめだった候補だけ理由を返し、ほかは記録する。
+  - 承認待ちに同じ案件・論点・内容の候補があれば、二重に記録しない（一部を直して出し直したときのため）。
+  - 決めた日（decided_on）を足した。適用開始日・承認した日と分けて、承認ページ、現行の決定、経緯に出す。メモに［旧い］を付けるときの比べる日も、決めた日があればそれを使う。
+  - 英数字どうしをつなぐ「/」（PO/QA、iOS/Android、12/1）は、複数の決め事の並びと見ない。「価格／納期」や、「〜にする／〜にする」は今までどおり断る。
+  - 案件のフォルダより先に共有フォルダに届いた記録は、フォルダが来たときに読み直す（前は、その記録が落ちたままだった）。
+- 理由：別プロダクトの開発で Codex から7件を入れたとき、案件を手で作る必要があった、「PO/QA」が弾かれた、決めた日を書く欄がなく出どころに書いた、7回呼ぶ必要があった（12/22）。
+- 根拠：L1（projectEntry.test.ts）。
+- 確かめていないこと：L2 は回していない（2件以上のときに AI が propose_decisions を選ぶか、decided_on と valid_from を正しく分けるか）。自分使いで見る。
+- 反映：core/src/projects.ts、mcp.ts、oneDecision.ts、ledger.ts、sharedLedger.ts、db.ts、contextPack.ts、history.ts、memory.ts、renderers/copyText.ts、approvalPage.ts、packaging/mcpb/manifest.json。interface-v0。

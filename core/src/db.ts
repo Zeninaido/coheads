@@ -121,6 +121,8 @@ export async function migrate(db: Db) {
     -- candidate, is replaced by all of them (#82).
     alter table decisions add column if not exists replaces jsonb;
     alter table decisions add column if not exists replaced_by jsonb;
+    -- The day it was decided, when it differs from the day it starts or was approved (SC-51).
+    alter table decisions add column if not exists decided_on date;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,

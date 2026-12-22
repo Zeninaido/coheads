@@ -40,7 +40,7 @@ export function renderCopyText(p: ContextPack): string {
     for (const d of p.current) {
       // The approval day and the start day differ (approved 11/26, valid from 11/24); say both so the AI does not mix them.
       const approved = d.approvedAt ? new Date(d.approvedAt).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' }) : '';
-      lines.push(`- ${d.label}：${v(d)}／${d.validFrom}から有効${approved ? `（チームで${approved}に承認）` : ''}${d.reason ? `／理由：${d.reason.text}${d.reason.title ? `（${d.reason.title}）` : ''}` : ''}`);
+      lines.push(`- ${d.label}：${v(d)}／${d.decidedOn && d.decidedOn !== d.validFrom ? `${d.decidedOn}に決定、` : ''}${d.validFrom}から有効${approved ? `（チームで${approved}に承認）` : ''}${d.reason ? `／理由：${d.reason.text}${d.reason.title ? `（${d.reason.title}）` : ''}` : ''}`);
     }
   }
   if (p.previous.length) {

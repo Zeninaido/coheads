@@ -329,6 +329,18 @@ interface DecisionReason {
 // 承認ページ：まとめての承認・却下は、各候補の「選ぶ」にチェックしたものだけ（最初は何も選ばれていない）。候補に「置き換える現行の決定」を出す。
 ```
 
+案件を作る、まとめて登録する、決めた日（SC-51）：
+
+```ts
+// create_project({ name })：資料フォルダの中に案件のフォルダを作る。もうあれば作らず、その名前を返す。デモでは出さない。
+// propose_decisions({ project, candidates: [...] })：candidates の1つずつを、propose_decision と同じ決まりで別々の候補にする（20件まで）。
+//   記録しなかったものは理由を返し、ほかの候補は記録する。承認待ちに同じ案件・論点・内容の候補があれば、二重には記録しない。
+// propose_decision(s) に decided_on（決めた日、任意）。Decision と DecisionView に decidedOn?: ISODate。共有フォルダの proposed にも decidedOn（任意、v は 1 のまま）。
+//   validFrom（いつから効くか）、approvedAt（チームで承認した時刻）とは別。AI には「<決めた日>に決定、<適用開始日>から有効」と渡す（同じ日なら省く）。
+// severalDecisions：英数字どうしをつなぐ「/」（PO/QA、iOS/Android、12/1）は、決め事の並びと見ない。
+// 共有フォルダ：案件のフォルダより先に届いた記録は、フォルダが来たときに読み直す。
+```
+
 これまでの経緯（SC-29）：
 
 ```ts

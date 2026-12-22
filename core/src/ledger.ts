@@ -8,6 +8,8 @@ export interface ProposeInput {
   topicKey: string;
   label: string;
   value: DecisionValue;
+  /** The day it was decided (SC-51). */
+  decidedOn?: ISODate;
   validFrom?: ISODate;
   sources: SourceRef[];
   reason?: DecisionReason;
@@ -28,7 +30,7 @@ const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
 /** Dates come back as text (`::text`) so no engine or time zone can shift them. */
 const DECISION_COLS = `id, workspace_id, project_id, topic_key, label, value, status, retired_reason,
   valid_from::text as valid_from, valid_to::text as valid_to, recorded_at, recorded_by,
-  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by`;
+  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by, decided_on::text as decided_on`;
 
 function rowToDecision(r: any): Decision {
   return {
@@ -40,6 +42,7 @@ function rowToDecision(r: any): Decision {
     value: parse(r.value),
     status: r.status,
     retiredReason: r.retired_reason ?? undefined,
+    decidedOn: r.decided_on ?? undefined,
     validFrom: r.valid_from ?? undefined,
     validTo: r.valid_to ?? undefined,
     recordedAt: new Date(r.recorded_at).toISOString(),
@@ -87,11 +90,11 @@ export async function propose(db: Db, input: ProposeInput): Promise<Decision> {
   const at = (input.at ?? new Date()).toISOString();
   return db.tx(async tx => {
     await tx.query(
-      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason, replaces)
-       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb)`,
+      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason, replaces, decided_on)
+       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::date)`,
       [id, p.workspace_id, input.projectId, input.topicKey, input.label, json(input.value), input.validFrom ?? null,
        json(input.by), json(input.sources), input.classification ?? p.default_classification, at, input.reason?.text ? json(input.reason) : null,
-       input.replaces?.length ? json(input.replaces) : null],
+       input.replaces?.length ? json(input.replaces) : null, input.decidedOn ?? null],
     );
     await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1, $2, $3::jsonb, 'proposed')`, [id, at, json(input.by)]);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [id]);

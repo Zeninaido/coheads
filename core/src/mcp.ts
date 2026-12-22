@@ -15,7 +15,9 @@ import { BASE_DATA_DIR, DATA_DIR, DEMO_USER, FOLDER, folderProjectIds, LOCAL_USE
 import { APPROVAL_URL, startApprovalPage } from './approvalPage';
 import { recordAndApply, teamState } from './sharedLedger';
 import { approvalGuide } from './renderers/approvalGuide';
+import { formatValue } from './normalize';
 import { noteText, writeNote } from './notes';
+import { createProject } from './projects';
 import { renderMemory, searchMemory } from './memory';
 import { getEmbedder } from './embed';
 import { can } from './permissions';
@@ -199,6 +201,114 @@ server.registerTool(
   },
 );
 
+interface Proposed {
+  label: string; topic_key?: string; amount_yen?: number; period?: 'monthly' | 'yearly' | 'one_time'; tax?: 'excluded' | 'included';
+  text?: string; decided_on?: string; valid_from?: string; source?: string; reason?: string; replaces?: string[];
+}
+/** A real calendar day written YYYY-MM-DD (2026-02-31 is not one). */
+function isDay(s: string): boolean {
+  const d = new Date(`${s}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+}
+
+/** Record one candidate in a project that exists, or say why it was not recorded. */
+async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recorded: boolean; text: string }> {
+  const { label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, reason, replaces } = c;
+  const refuse = (text: string) => ({ recorded: false, text: `記録していません。${text}` });
+  for (const [name, day] of [['decided_on', decided_on], ['valid_from', valid_from]] as const) {
+    if (day && !isDay(day)) return refuse(`${name} の「${day}」は日付として読めません。YYYY-MM-DD で入れてください。`);
+  }
+  // One decision per candidate (#82): a bundle could only be approved or rejected as a whole.
+  const several = amount_yen === undefined ? severalDecisions(label, text ?? '') : undefined;
+  if (several) {
+    await logAccess(db, {
+      userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
+      request: { project, label, topic_key, text, valid_from, source, reason }, returned: { refused: several },
+    });
+    return refuse(`1件の候補に複数の決め事が入っています（${several}）。候補は1件に1つの決め事にして、分けて出し直してください。` +
+      '1つの決め事なら、決め事の文は短くし、なぜそう決めたかは reason に分けてください。');
+  }
+  const topicKey = topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`);
+  // What it replaces on other topics (#82), by the names the AI sees.
+  const now = await db.query<{ id: string; label: string; topic_key: string; value: any }>(
+    `select id, label, topic_key, value from decisions where project_id = $1 and status = 'approved'`, [project]);
+  const replacing = (replaces ?? []).map(r => now.find(d => d.label === r.trim() || (r.trim().length >= 8 && d.id.startsWith(r.trim()))));
+  if (replacing.some(r => !r)) {
+    const unknown = (replaces ?? []).filter((_, i) => !replacing[i]);
+    return refuse(`replaces の「${unknown.join('」「')}」に当たる現行の決定がありません。現行の決定の名前をそのまま入れてください。`);
+  }
+  // Changing one part of a decision that holds several: replacing it on its own topic would drop the other parts.
+  const same = now.find(d => d.topic_key === topicKey);
+  const sameText = same ? (typeof same.value === 'string' ? JSON.parse(same.value) : same.value)?.text ?? '' : '';
+  if (same && !replacing.length && severalDecisions(same.label, sameText)) {
+    return refuse(`同じ論点の現行の決定「${same.label}」には、複数の決め事が入っています。この候補で置き換えると、変えない決め事まで旧くなります。` +
+      `変える決め事だけを別の名前の候補にし、変えない決め事もそれぞれ別の候補にして、どれにも replaces に「${same.label}」を入れて出し直してください。` +
+      `「${same.label}」は、それらの候補がすべて承認か却下されたときに置き換わります。`);
+  }
+  const fields = {
+    projectId: project,
+    topicKey,
+    label,
+    value: (amount_yen !== undefined ? { type: 'money', amount: amount_yen, currency: 'JPY', period, tax } : { type: 'text', text: text ?? '' }) as any,
+    decidedOn: decided_on || undefined,
+    validFrom: valid_from || undefined,
+    sources: source ? [await sourceRef(db, source)] : [],
+    ...(reason?.trim() ? { reason: { text: reason.trim().slice(0, 300), ...(source?.startsWith('doc:') ? { docId: source } : {}) } } : {}),
+    ...(replacing.length ? { replaces: replacing.map(r => r!.id) } : {}),
+  };
+  // The same candidate again (a second try after part of a list was refused) is not recorded twice.
+  const waiting = await db.query<{ value: any }>(
+    `select value from decisions where project_id = $1 and topic_key = $2 and status = 'candidate'`, [project, topicKey]);
+  if (waiting.some(w => formatValue(typeof w.value === 'string' ? JSON.parse(w.value) : w.value) === formatValue(fields.value))) {
+    return { recorded: false, text: 'すでに同じ内容の候補が承認待ちにあります（二重には記録していません）。' };
+  }
+  let d: { id: string };
+  if (FOLDER) {
+    // Team trial: the candidate is written into the shared folder, so every member sees it.
+    const id = randomUUID();
+    await recordAndApply(db, FOLDER, { v: 1, type: 'proposed', at: new Date().toISOString(), by: USER, decisionId: id, ...fields }, folderProjectIds());
+    d = { id };
+  } else {
+    d = await propose(db, { ...fields, by: { type: 'user', id: USER } });
+  }
+  await logAccess(db, {
+    userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
+    request: { project, label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, reason, replaces }, returned: { candidate: d.id },
+  });
+  const bundles = replacing.filter(r => severalDecisions(r!.label, (typeof r!.value === 'string' ? JSON.parse(r!.value) : r!.value)?.text ?? ''));
+  return {
+    recorded: true,
+    text: `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
+      (bundles.length ? `「${bundles.map(b => b!.label).join('」「')}」に入っている決め事のうち、変えないものも、それぞれ replaces を付けた候補にしてください（出ていないと、承認したときにその決め事も旧くなります）。` : ''),
+  };
+}
+
+const CANDIDATE_FIELDS = {
+  label: z.string().describe('論点の表示名（例 提案価格）'),
+  topic_key: z.string().optional().describe('論点キー（例 proposal.price）。省略時はlabelから作る'),
+  amount_yen: z.number().optional().describe('金額の決定なら円で'),
+  period: z.enum(['monthly', 'yearly', 'one_time']).optional().describe('金額の課金の単位（月額・年額・一括）'),
+  tax: z.enum(['excluded', 'included']).optional().describe('金額の税の扱い（税別・税込）'),
+  text: z.string().optional().describe('金額以外の決定なら内容を文章で'),
+  decided_on: z.string().optional().describe('決めた日 YYYY-MM-DD（会議や会話で決まった日）。分からなければ省く'),
+  valid_from: z.string().optional().describe('いつから効くか（適用開始日）YYYY-MM-DD。決めた日とは別。言われていなければ省く（承認した日からになる）'),
+  source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など'),
+  reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。分からなければ省く'),
+  replaces: z.array(z.string()).optional().describe('この候補で置き換える現行の決定の名前（論点が違うときだけ。同じ論点なら省く）。複数の決め事が入った決定を分けるときに使う'),
+};
+
+/** Runs in an existing project of this person, or returns the text for the AI when there is none by that name. */
+async function inProject(tool: string, project: string, request: object, fn: (db: Db, id: string) => Promise<string>): Promise<string> {
+  return withStore(async db => {
+    const named = await namedProject(db, project);
+    if ('error' in named) {
+      await logAccess(db, { userId: USER, destination: DESTINATION.id, tool, request: { project, ...request }, returned: { refused: 'unknown project' } });
+      return `記録していません。${named.error}${FOLDER ? '新しい案件として始めるなら、利用者に確かめてから create_project で作れます。' : ''}`;
+    }
+    return fn(db, named.id);
+  });
+}
+
 if (!PLAIN) server.registerTool(
   'propose_decision',
   {
@@ -207,84 +317,63 @@ if (!PLAIN) server.registerTool(
     description: '会話の中で出た新しい決定を「候補」として登録する。1件に1つの決め事にする（複数あれば、1つずつ分けて登録する。箇条書きや「／」で並べたものは記録されない）。現行の決定のうち、複数の決め事が入った1件の一部だけを変えるときは、変える決め事と、変えない決め事をそれぞれ別の候補にし、どれにも replaces にその決定の名前を入れる。承認はできない。現行になるのは、承認者が承認した後。',
     inputSchema: {
       project: z.string().describe('案件ID か案件名（get_context が返した「案件：」の名前。例 A社）'),
-      label: z.string().describe('論点の表示名（例 提案価格）'),
-      topic_key: z.string().optional().describe('論点キー（例 proposal.price）。省略時はlabelから作る'),
-      amount_yen: z.number().optional().describe('金額の決定なら円で'),
-      period: z.enum(['monthly', 'yearly', 'one_time']).optional().describe('金額の課金の単位（月額・年額・一括）'),
-      tax: z.enum(['excluded', 'included']).optional().describe('金額の税の扱い（税別・税込）'),
-      text: z.string().optional().describe('金額以外の決定なら内容を文章で'),
-      valid_from: z.string().optional().describe('適用開始日 YYYY-MM-DD'),
-      source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など'),
-      reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。分からなければ省く'),
-      replaces: z.array(z.string()).optional().describe('この候補で置き換える現行の決定の名前（論点が違うときだけ。同じ論点なら省く）。複数の決め事が入った決定を分けるときに使う'),
+      ...CANDIDATE_FIELDS,
     },
   },
-  async ({ project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason, replaces }) => {
-    const msg = await withStore(async db => {
-      const named = await namedProject(db, project);
-      if ('error' in named) {
-        await logAccess(db, {
-          userId: USER, destination: DESTINATION.id, tool: 'propose_decision', request: { project, label, topic_key, text }, returned: { refused: 'unknown project' },
-        });
-        return `記録していません。${named.error}`;
-      }
-      project = named.id;
-      // One decision per candidate (#82): a bundle could only be approved or rejected as a whole.
-      const several = amount_yen === undefined ? severalDecisions(label, text ?? '') : undefined;
-      if (several) {
-        await logAccess(db, {
-          userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
-          request: { project, label, topic_key, text, valid_from, source, reason }, returned: { refused: several },
-        });
-        return `記録していません。1件の候補に複数の決め事が入っています（${several}）。候補は1件に1つの決め事にして、分けて出し直してください。` +
-          '1つの決め事なら、決め事の文は短くし、なぜそう決めたかは reason に分けてください。';
-      }
-      const topicKey = topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`);
-      // What it replaces on other topics (#82), by the names the AI sees.
-      const now = await db.query<{ id: string; label: string; topic_key: string; value: any }>(
-        `select id, label, topic_key, value from decisions where project_id = $1 and status = 'approved'`, [project]);
-      const replacing = (replaces ?? []).map(r => now.find(d => d.label === r.trim() || (r.trim().length >= 8 && d.id.startsWith(r.trim()))));
-      if (replacing.some(r => !r)) {
-        const unknown = (replaces ?? []).filter((_, i) => !replacing[i]);
-        return `記録していません。replaces の「${unknown.join('」「')}」に当たる現行の決定がありません。現行の決定の名前をそのまま入れてください。`;
-      }
-      // Changing one part of a decision that holds several: replacing it on its own topic would drop the other parts.
-      const same = now.find(d => d.topic_key === topicKey);
-      const sameText = same ? (typeof same.value === 'string' ? JSON.parse(same.value) : same.value)?.text ?? '' : '';
-      if (same && !replacing.length && severalDecisions(same.label, sameText)) {
-        return `記録していません。同じ論点の現行の決定「${same.label}」には、複数の決め事が入っています。この候補で置き換えると、変えない決め事まで旧くなります。` +
-          `変える決め事だけを別の名前の候補にし、変えない決め事もそれぞれ別の候補にして、どれにも replaces に「${same.label}」を入れて出し直してください。` +
-          `「${same.label}」は、それらの候補がすべて承認か却下されたときに置き換わります。`;
-      }
-      const fields = {
-        projectId: project,
-        topicKey,
-        label,
-        value: (amount_yen !== undefined ? { type: 'money', amount: amount_yen, currency: 'JPY', period, tax } : { type: 'text', text: text ?? '' }) as any,
-        validFrom: valid_from,
-        sources: source ? [await sourceRef(db, source)] : [],
-        ...(reason?.trim() ? { reason: { text: reason.trim().slice(0, 300), ...(source?.startsWith('doc:') ? { docId: source } : {}) } } : {}),
-        ...(replacing.length ? { replaces: replacing.map(r => r!.id) } : {}),
-      };
-      let d: { id: string };
-      if (FOLDER) {
-        // Team trial: the candidate is written into the shared folder, so every member sees it.
-        const id = randomUUID();
-        await recordAndApply(db, FOLDER, { v: 1, type: 'proposed', at: new Date().toISOString(), by: USER, decisionId: id, ...fields }, folderProjectIds());
-        d = { id };
-      } else {
-        d = await propose(db, { ...fields, by: { type: 'user', id: USER } });
-      }
-      await logAccess(db, {
-        userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
-        request: { project, label, topic_key, amount_yen, period, tax, text, valid_from, source, reason, replaces }, returned: { candidate: d.id },
-      });
-      const bundles = replacing.filter(r => severalDecisions(r!.label, (typeof r!.value === 'string' ? JSON.parse(r!.value) : r!.value)?.text ?? ''));
-      return `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
-        (bundles.length ? `「${bundles.map(b => b!.label).join('」「')}」に入っている決め事のうち、変えないものも、それぞれ replaces を付けた候補にしてください（出ていないと、承認したときにその決め事も旧くなります）。` : '') +
-        (APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, project), APPROVAL_URL, !!FOLDER) : '');
+  async ({ project, ...c }) => {
+    const msg = await inProject('propose_decision', project, { label: c.label, topic_key: c.topic_key, text: c.text }, async (db, id) => {
+      const r = await proposeOne(db, id, c);
+      return r.text + (r.recorded && APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, id), APPROVAL_URL, !!FOLDER) : '');
     });
     return { content: [{ type: 'text', text: msg }] };
+  },
+);
+
+if (!PLAIN) server.registerTool(
+  'propose_decisions',
+  {
+    title: '決定の候補をまとめて登録',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: '同じ案件の決定の候補が2件以上あるときに、1回で登録する。candidates の1つずつが別々の候補になり、人が1件ずつ承認・却下する。1つの候補には1つの決め事だけを入れる（決まりは propose_decision と同じ）。記録されなかったものは理由が返るので、それだけを直して出し直す。',
+    inputSchema: {
+      project: z.string().describe('案件ID か案件名（get_context が返した「案件：」の名前。例 A社）'),
+      candidates: z.array(z.object(CANDIDATE_FIELDS)).min(1).max(20).describe('候補（20件まで）。1つに1つの決め事'),
+    },
+  },
+  async ({ project, candidates }) => {
+    const msg = await inProject('propose_decisions', project, { label: candidates.map(c => c.label).join('、') }, async (db, id) => {
+      const lines: string[] = [];
+      let recorded = 0;
+      for (const c of candidates) {
+        let r: { recorded: boolean; text: string };
+        // One that fails does not take the others with it.
+        try { r = await proposeOne(db, id, c); } catch (e) { r = { recorded: false, text: `記録していません。${(e as Error).message}` }; }
+        if (r.recorded) recorded++;
+        lines.push(`- ${c.label}：${r.text}`);
+      }
+      return [`${candidates.length}件のうち${recorded}件を、別々の候補として登録しました。`, ...lines].join('\n') +
+        (recorded && APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, id), APPROVAL_URL, !!FOLDER) : '');
+    });
+    return { content: [{ type: 'text', text: msg }] };
+  },
+);
+
+if (!PLAIN && FOLDER) server.registerTool(
+  'create_project',
+  {
+    title: '案件を作る',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: '新しい案件（取引先やプロダクトごとの記録の置き場）を作る。利用者が新しい案件を始めたい、この件を分けて残したいと言ったときに、名前を利用者に確かめてから使う。作ると、すぐに候補の登録やメモができる。',
+    inputSchema: { name: z.string().describe('案件の名前（利用者の言った呼び方。例 A社）') },
+  },
+  async ({ name }) => {
+    const text = await withStore(async db => {
+      const r = createProject(FOLDER!, name, folderProjectIds());
+      await logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'create_project', request: { query: name }, returned: 'id' in r ? { created: r.id } : { refused: r.error } });
+      if ('id' in r) return `案件「${r.id}」を作りました。候補の登録やメモの保存では、この名前を project に入れてください。`;
+      return r.exists ? `${r.error}新しく作らず、project に「${r.exists}」を入れて使ってください。` : `作っていません。${r.error}`;
+    });
+    return { content: [{ type: 'text', text }] };
   },
 );
 

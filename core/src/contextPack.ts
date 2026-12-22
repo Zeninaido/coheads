@@ -55,7 +55,7 @@ export function distinctivePart(request: string): string {
 }
 
 function view(d: Decision): DecisionView {
-  return { id: d.id, label: d.label, value: d.value, status: d.status, validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}), ...(d.retiredReason ? { retiredReason: d.retiredReason } : {}) };
+  return { id: d.id, label: d.label, value: d.value, status: d.status, ...(d.decidedOn ? { decidedOn: d.decidedOn } : {}), validFrom: d.validFrom, validTo: d.validTo, approvedAt: d.approvedAt, sources: d.sources, ...(d.reason ? { reason: d.reason } : {}), ...(d.retiredReason ? { retiredReason: d.retiredReason } : {}) };
 }
 
 function fmtValue(d: Decision): string {

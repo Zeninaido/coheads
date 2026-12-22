@@ -38,7 +38,7 @@ export function keyLines(body: string, max = 3): string[] {
 
 function decisionText(d: Decision, shownAsCurrent = false): string {
   const who = d.approvedBy?.id ? `${d.approvedBy.id}が承認` : '承認';
-  const from = d.validFrom ? `、${d.validFrom}から有効` : '';
+  const from = (d.decidedOn && d.decidedOn !== d.validFrom ? `、${d.decidedOn}に決定` : '') + (d.validFrom ? `、${d.validFrom}から有効` : '');
   const ended = d.status === 'retired' && d.validTo
     ? d.retiredReason === 'expired' ? `（${d.validTo}で終了。置き換える決定はない）` : `（${d.validTo}に、後の決定で置き換え）`
     : '';
