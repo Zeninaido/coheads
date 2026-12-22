@@ -23,6 +23,8 @@ export type LedgerEvent =
       value: DecisionValue; validFrom?: ISODate; sources: SourceRef[]; classification?: Classification;
       /** Optional (SC-30); older versions skip a field they do not know. */
       reason?: DecisionReason;
+      /** Optional (SC-51): the day it was decided, apart from the day it starts to apply. */
+      decidedOn?: ISODate;
       /** Optional (#82): approved decisions on other topics this candidate replaces. */
       replaces?: string[] }
   | { v: 1; type: 'approved'; at: string; by: string; decisionId: string }
@@ -40,6 +42,8 @@ const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'rep
 // A record this version cannot read (a newer Coheads wrote it). It is skipped, and noted so people are told to update.
 const NEWER = 'newer version: ';
 const WAITING = 'waiting for candidate: ';
+// A record of a project whose folder has not arrived (sync brings a new project's records before its folder).
+const NO_PROJECT = 'unknown project ';
 
 const dirs = (root: string) => ({ base: join(root, '.coheads'), events: join(root, '.coheads', 'events') });
 
@@ -136,9 +140,9 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     if (!d) return WAITING + ev.decisionId;
   }
   if (ev.type === 'proposed') {
-    if (!projectIds.includes(ev.projectId)) return `unknown project ${ev.projectId}`;
+    if (!projectIds.includes(ev.projectId)) return NO_PROJECT + ev.projectId;
     await propose(db, { id: ev.decisionId, at, trusted: true, projectId: ev.projectId, topicKey: ev.topicKey, label: ev.label,
-      value: ev.value, validFrom: ev.validFrom, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by },
+      value: ev.value, validFrom: ev.validFrom, decidedOn: /^\d{4}-\d{2}-\d{2}$/.test(ev.decidedOn ?? '') ? ev.decidedOn : undefined, sources: ev.sources ?? [], classification: ev.classification, by: { type: 'user', id: ev.by },
       reason: typeof ev.reason?.text === 'string' && ev.reason.text.trim() ? { text: ev.reason.text.trim().slice(0, 300), docId: ev.reason.docId, title: ev.reason.title } : undefined,
       replaces: Array.isArray(ev.replaces) ? ev.replaces.filter((x): x is string => typeof x === 'string') : undefined });
   } else if (ev.type === 'approved') {
@@ -186,7 +190,10 @@ export async function syncSharedLedger(db: Db, root: string, projectIds: string[
     }
     return out;
   };
-  let replay = !isPrefix || nowKnown;
+  // Records of a project whose folder is here now: replay so its candidates and approvals appear (SC-51).
+  const folderCame = (await db.query<{ note: string }>(`select note from shared_events_applied where note like $1`, [NO_PROJECT + '%']))
+    .some(r => projectIds.includes(r.note.slice(NO_PROJECT.length)));
+  let replay = !isPrefix || nowKnown || folderCame;
   let events = replay ? [] : parse(names.slice(applied.length));
   if (!replay) {
     // An approval waiting for its candidate, and the candidate is among the new files (#61): replay so it applies.

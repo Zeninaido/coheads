@@ -63,6 +63,8 @@ export interface Decision {
   value: DecisionValue;
   status: DecisionStatus;
   retiredReason?: 'superseded' | 'expired';
+  /** The day it was decided (SC-51); `validFrom` is the day it starts to apply, `approvedAt` when the team approved it. */
+  decidedOn?: ISODate;
   validFrom?: ISODate;
   validTo?: ISODate;
   recordedAt: ISODateTime;
@@ -93,6 +95,7 @@ export interface DecisionView {
   label: string;
   value: DecisionValue;
   status: DecisionStatus;
+  decidedOn?: ISODate;
   validFrom?: ISODate;
   validTo?: ISODate;
   approvedAt?: ISODateTime;

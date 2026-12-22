@@ -149,7 +149,7 @@ async function prepare(c: Case, k: Condition): Promise<Setup> {
 
   const ours = server === 'files' ? READ_TOOLS
     : server === 'rag' ? ['search_documents', 'get_document'].map(t => `mcp__shared-second-brain__${t}`)
-    : ['get_context', 'get_document', 'propose_decision', 'save_note'].map(t => `mcp__shared-second-brain__${t}`);
+    : ['get_context', 'get_document', 'propose_decision', 'propose_decisions', 'save_note'].map(t => `mcp__shared-second-brain__${t}`);
   const allowed = [...ours, ...(decoys !== 'none' ? DECOY_TOOLS : [])];
   const blocked = ['Bash', 'Read', 'Write', 'Edit', 'MultiEdit', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Task', 'NotebookEdit', 'TodoWrite']
     .filter(t => !(server === 'files' && READ_TOOLS.includes(t)));

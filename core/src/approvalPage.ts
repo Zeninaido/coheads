@@ -99,7 +99,7 @@ const BULK_CONFIRM = "var n=document.querySelectorAll('input[form=bulk]:checked'
 async function candidatesView(user: string): Promise<string> {
   const rows = await withStore(async db => {
     const cands = await db.query<any>(
-      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.recorded_at, d.recorded_by, d.sources, d.reason, d.replaces, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.valid_from::text as valid_from, d.decided_on::text as decided_on, d.recorded_at, d.recorded_by, d.sources, d.reason, d.replaces, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id where d.status = 'candidate' order by d.recorded_at`);
     const out = [];
     for (const c of cands) {
@@ -120,7 +120,7 @@ async function candidatesView(user: string): Promise<string> {
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     const pick = bulk && r.mine ? `<label class="pick"><input type="checkbox" name="id" value="${esc(r.id)}" form="bulk"> 選ぶ</label> ` : '';
     return `<li><div class="t">${pick}${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
+      <div class="m">${r.decided_on ? `決めた日：${esc(r.decided_on)}／` : ''}適用開始：${esc(r.valid_from ?? '承認した日')}／候補を出した人：${esc(by)}${src ? `／根拠：${esc(src)}` : ''}${parse(r.reason)?.text ? `<br>理由：${esc(parse(r.reason).text)}` : '<br>理由：記録なし'}${r.replacing.length ? `<br>置き換える現行の決定：${esc(r.replacing.join('、'))}（同じ決定を置き換える候補がすべて承認か却下されたときに、置き換わります）` : ''}</div>${buttons}</li>`;
   }).join('');
   const fromDocs = await docCandidatesView(user);
   // Several at once only by choice (#82): each candidate stays readable on its own card, and only the ones ticked
@@ -228,7 +228,7 @@ async function currentView(user: string): Promise<string> {
   const rows = await withStore(async db => {
     const ids = await allowedProjectIds(db, user);
     const ds = await db.query<any>(
-      `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.reason, p.name as project, d.project_id
+      `select d.id, d.label, d.value, d.status, d.retired_reason, d.valid_from::text as valid_from, d.valid_to::text as valid_to, d.decided_on::text as decided_on, d.reason, p.name as project, d.project_id
        from decisions d join projects p on p.id = d.project_id
        where d.project_id = any($1::text[]) and d.approved_at is not null and d.status in ('approved', 'retired')
        order by p.name, d.label`, [ids]);
@@ -241,7 +241,7 @@ async function currentView(user: string): Promise<string> {
   const ending = rows.filter(r => r.retired_reason === 'expired' && isNow(r));
   const ended = rows.filter(r => r.retired_reason === 'expired' && r.valid_to && r.valid_to <= today).sort((a, b) => b.valid_to.localeCompare(a.valid_to)).slice(0, 10);
   const card = (r: any, extra: string) => `<li><div class="t">${esc(r.project)}：${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
-      <div class="m">${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `／理由：${esc(parse(r.reason).text)}` : ''}</div>${extra}</li>`;
+      <div class="m">${r.decided_on ? `${esc(r.decided_on)}に決定／` : ''}${esc(r.valid_from ?? '')}から有効${parse(r.reason)?.text ? `／理由：${esc(parse(r.reason).text)}` : ''}</div>${extra}</li>`;
   const endForm = (r: any) => r.mine
     ? `<form method="post" action="/expire" onsubmit="return confirm('「${esc(r.label)}」を、選んだ日で終わらせます。置き換える決定はなく、その日からこの件の現行の決定はなくなります。よろしいですか？')">${tokenField}<input type="hidden" name="id" value="${esc(r.id)}">
        この日から無効にする：<input type="date" name="date" value="${today}"${r.valid_from ? ` min="${esc(r.valid_from)}"` : ''}> <button class="sub">終わらせる</button></form>`
@@ -426,6 +426,7 @@ const WHAT: Record<string, string> = {
   get_document: 'AI が資料の本文を読んだ',
   search_documents: 'AI が資料を探した',
   propose_decision: 'AI が決定の候補を記録した',
+  create_project: 'AI が案件を作った',
   save_note: 'AI がチームのメモを残した',
   save_note_preview: 'AI が残すメモの文面を見せた（まだ保存していない）',
   copy_text: 'ほかの AI に貼る文面を作った',
@@ -435,6 +436,8 @@ const WHAT: Record<string, string> = {
 
 /** The plain words for one record in 「AI に渡したもの」 (a note shown for checking is not a note kept, #55). */
 export function whatHappened(tool: string, returned: any): string {
+  if (returned?.refused && tool.startsWith('propose_decision')) return 'AI が決定の候補を記録しようとした（記録していない）';
+  if (returned?.refused && tool === 'create_project') return 'AI が案件を作ろうとした（作っていない）';
   return WHAT[tool === 'save_note' && returned?.preview ? 'save_note_preview' : tool] ?? 'その他';
 }
 

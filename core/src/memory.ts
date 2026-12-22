@@ -92,7 +92,7 @@ const WORD_FLOOR = 0.1;
 const centerOn = (v: ArrayLike<number>, mean: Float64Array) => Float64Array.from(mean, (m, k) => (v[k] ?? 0) - m);
 
 const decisionText = (d: Decision) => `${d.label}：${formatValue(d.value)}`;
-const decidedOn = (d: Decision) => d.validFrom ?? day(d.approvedAt);
+const decidedOn = (d: Decision) => d.decidedOn ?? d.validFrom ?? day(d.approvedAt);
 const effective = (d: Decision) => !!d.approvedAt && (d.status === 'approved' || d.status === 'retired');
 const isCurrent = (d: Decision, asOf: string) => effective(d) && (!d.validFrom || d.validFrom <= asOf) && (!d.validTo || d.validTo > asOf);
 
