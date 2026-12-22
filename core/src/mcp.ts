@@ -5,7 +5,7 @@ import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { logAccess } from './audit';
 import { buildContextPack, getDocument } from './contextPack';
-import { projectNamed, propose, resolveProjectId } from './ledger';
+import { cleanNote, projectNamed, propose, resolveProjectId } from './ledger';
 import { excerpt, renderCopyText, renderDocumentText, unknownProjectText } from './renderers/copyText';
 import { severalDecisions } from './oneDecision';
 import { allowedProjectIds, nameableProjects } from './permissions';
@@ -203,7 +203,7 @@ server.registerTool(
 
 interface Proposed {
   label: string; topic_key?: string; amount_yen?: number; period?: 'monthly' | 'yearly' | 'one_time'; tax?: 'excluded' | 'included';
-  text?: string; decided_on?: string; valid_from?: string; source?: string; reason?: string; replaces?: string[];
+  text?: string; decided_on?: string; valid_from?: string; source?: string; quote?: string; raised_by?: 'ai' | 'person'; reason?: string; replaces?: string[];
 }
 /** A real calendar day written YYYY-MM-DD (2026-02-31 is not one). */
 function isDay(s: string): boolean {
@@ -211,9 +211,30 @@ function isDay(s: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
 }
 
+/** Spacing, width and list marks do not matter when looking for a quoted line in a document. */
+const bare = (s: string) => s.normalize('NFKC').replace(/[\s*_`>#|-]+/g, '');
+
+/** What a candidate has to come with, by who raised it (SC-53): the AI's source and its words, a person's reason. */
+async function missingBasis(db: Db, c: Proposed): Promise<string | undefined> {
+  if (c.raised_by === 'person') {
+    return cleanNote(c.reason) ? undefined
+      : '利用者が自分から出す候補には、理由が一言必要です。なぜそう決めたかを利用者に聞き、答えのとおりに reason に入れて出し直してください。';
+  }
+  if (!c.source?.trim() || !cleanNote(c.quote)) {
+    return '会話や資料から拾った候補には、根拠の場所（source）と、そこに書かれた元の文（quote）が必要です。会話なら利用者の発言をそのまま quote に入れて、出し直してください。';
+  }
+  if (!c.source.startsWith('doc:')) return undefined;
+  const [doc] = await db.query<{ body: string }>('select body from documents where id = $1 and project_id = any($2::text[])',
+    [c.source.slice(4), await allowedProjectIds(db, USER)]);
+  if (!doc) return `根拠の資料「${c.source}」が見つかりません。get_context が返した資料IDを入れてください。`;
+  return bare(doc.body).includes(bare(c.quote!)) ? undefined
+    : 'quote の文が、その資料の中に見つかりません。get_document で本文を確かめ、書かれているとおりに写して出し直してください。';
+}
+
 /** Record one candidate in a project that exists, or say why it was not recorded. */
 async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recorded: boolean; text: string }> {
-  const { label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, reason, replaces } = c;
+  const { label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, quote, reason, replaces } = c;
+  const origin = c.raised_by ?? 'ai';
   const refuse = (text: string) => ({ recorded: false, text: `記録していません。${text}` });
   for (const [name, day] of [['decided_on', decided_on], ['valid_from', valid_from]] as const) {
     if (day && !isDay(day)) return refuse(`${name} の「${day}」は日付として読めません。YYYY-MM-DD で入れてください。`);
@@ -227,6 +248,14 @@ async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recor
     });
     return refuse(`1件の候補に複数の決め事が入っています（${several}）。候補は1件に1つの決め事にして、分けて出し直してください。` +
       '1つの決め事なら、決め事の文は短くし、なぜそう決めたかは reason に分けてください。');
+  }
+  const missing = await missingBasis(db, c);
+  if (missing) {
+    await logAccess(db, {
+      userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
+      request: { project, label, topic_key, text, source, quote, raised_by: origin, reason }, returned: { refused: missing },
+    });
+    return refuse(missing);
   }
   const topicKey = topic_key ?? (label === '提案価格' ? 'proposal.price' : `topic.${label}`);
   // What it replaces on other topics (#82), by the names the AI sees.
@@ -252,7 +281,8 @@ async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recor
     value: (amount_yen !== undefined ? { type: 'money', amount: amount_yen, currency: 'JPY', period, tax } : { type: 'text', text: text ?? '' }) as any,
     decidedOn: decided_on || undefined,
     validFrom: valid_from || undefined,
-    sources: source ? [await sourceRef(db, source)] : [],
+    sources: source ? [{ ...await sourceRef(db, source), ...(cleanNote(quote) ? { quote: cleanNote(quote) } : {}) }] : [],
+    origin,
     ...(reason?.trim() ? { reason: { text: reason.trim().slice(0, 300), ...(source?.startsWith('doc:') ? { docId: source } : {}) } } : {}),
     ...(replacing.length ? { replaces: replacing.map(r => r!.id) } : {}),
   };
@@ -273,12 +303,13 @@ async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recor
   }
   await logAccess(db, {
     userId: USER, destination: DESTINATION.id, tool: 'propose_decision', projectId: project,
-    request: { project, label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, reason, replaces }, returned: { candidate: d.id },
+    request: { project, label, topic_key, amount_yen, period, tax, text, decided_on, valid_from, source, quote, raised_by: origin, reason, replaces }, returned: { candidate: d.id },
   });
   const bundles = replacing.filter(r => severalDecisions(r!.label, (typeof r!.value === 'string' ? JSON.parse(r!.value) : r!.value)?.text ?? ''));
   return {
     recorded: true,
     text: `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
+      (cleanNote(reason) ? '' : '理由の記載がないので、承認するときに、承認する人が理由を一言書きます。') +
       (bundles.length ? `「${bundles.map(b => b!.label).join('」「')}」に入っている決め事のうち、変えないものも、それぞれ replaces を付けた候補にしてください（出ていないと、承認したときにその決め事も旧くなります）。` : ''),
   };
 }
@@ -292,8 +323,10 @@ const CANDIDATE_FIELDS = {
   text: z.string().optional().describe('金額以外の決定なら内容を文章で'),
   decided_on: z.string().optional().describe('決めた日 YYYY-MM-DD（会議や会話で決まった日）。分からなければ省く'),
   valid_from: z.string().optional().describe('いつから効くか（適用開始日）YYYY-MM-DD。決めた日とは別。言われていなければ省く（承認した日からになる）'),
-  source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など'),
-  reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。分からなければ省く'),
+  source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など。raised_by が ai なら必須'),
+  quote: z.string().optional().describe('根拠の元の文。資料の該当する行か、会話での発言を、書かれた・言われたとおりに写す（300字まで）。raised_by が ai なら必須'),
+  raised_by: z.enum(['ai', 'person']).optional().describe('だれが出した候補か。会話や資料から AI が拾ったものは ai（省略時）。利用者が自分から「これを決め事にしたい」と出したものは person（その場合は reason が必須。言われていなければ利用者に一言聞く）'),
+  reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。書かれていなければ推測で埋めずに省く'),
   replaces: z.array(z.string()).optional().describe('この候補で置き換える現行の決定の名前（論点が違うときだけ。同じ論点なら省く）。複数の決め事が入った決定を分けるときに使う'),
 };
 

@@ -107,7 +107,11 @@ try {
   const changes = () => kinds().filter(t => t !== 'version_used').length;
   check('setting an approver writes to the shared folder', added.includes('承認する人に加えました') && existsSync(events) && changes() === 1);
   check('records the version it runs in the shared folder, once', kinds().filter(t => t === 'version_used').length === 1);
-  const proposed = await tool('propose_decision', { project: 'A社', label: '提案価格', amount_yen: 130000, period: 'monthly', tax: 'excluded' });
+  // The candidate quotes the document it comes from; the words are looked up there before it is recorded (SC-53).
+  const candidate = { project: 'A社', label: '提案価格', amount_yen: 120000, period: 'monthly', tax: 'excluded', source: 'doc:A社/2026-11-24-a-price-approval' };
+  const unfounded = await tool('propose_decision', { ...candidate, quote: '決定：提案価格を月額990,000円に改定する' });
+  check('a quote that is not in the document is not recorded', unfounded.includes('その資料の中に見つかりません') && changes() === 1);
+  const proposed = await tool('propose_decision', { ...candidate, quote: '決定：提案価格を月額120,000円（税別）に改定する' });
   check('after recording a candidate, says who may approve and where', proposed.includes('承認できる人：鈴木、佐藤') && proposed.includes('自分のパソコンで同じアドレスを開く'));
   check('what reached the AI is listed', (await (await fetch(page + '/log')).text()).includes('AI がチームの決定と資料を確かめた'));
 

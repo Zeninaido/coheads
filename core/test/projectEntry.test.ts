@@ -39,9 +39,9 @@ describe('新しい案件を AI から始める', () => {
 
   test('まとめて登録しても、1つずつ別々の候補になる。だめな1件はほかを止めない', async () => {
     const text = await call('propose_decisions', { project: P, candidates: [
-      { label: 'PO/QAの分担', text: '受入の判定はPO/QAが行う', decided_on: '2026-12-10' },
+      { label: 'PO/QAの分担', text: '受入の判定はPO/QAが行う', source: '12/20 の会話', quote: '受入の判定は PO/QA で', decided_on: '2026-12-10' },
       { label: '進め方', text: '価格は12万円とし、納期は3月末とする' },
-      { label: '評価基準', text: '暫定のままにする', decided_on: '2026-12-10', valid_from: '2026-12-20' },
+      { label: '評価基準', text: '暫定のままにする', source: '12/20 の会話', quote: '評価基準は暫定のままで', decided_on: '2026-12-10', valid_from: '2026-12-20' },
       { label: '日付の間違い', text: 'なにか', valid_from: '2026-02-31' },
     ] });
     expect(text).toStartWith('4件のうち2件を、別々の候補として登録しました。');
@@ -51,7 +51,7 @@ describe('新しい案件を AI から始める', () => {
   }, 30000);
 
   test('同じ候補を出し直しても、二重に記録しない', async () => {
-    expect(await call('propose_decision', { project: P, label: '評価基準', text: '暫定のままにする' })).toContain('すでに同じ内容の候補');
+    expect(await call('propose_decision', { project: P, label: '評価基準', text: '暫定のままにする', source: '12/20 の会話', quote: '評価基準は暫定のままで' })).toContain('すでに同じ内容の候補');
     expect(events()).toHaveLength(2);
   }, 30000);
 

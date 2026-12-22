@@ -52,7 +52,12 @@ export interface SourceRef {
   uri: string;
   title?: string;
   updatedAt?: ISODateTime;
+  /** A candidate's source: the words there that say it was decided, as written (SC-53). */
+  quote?: string;
 }
+
+/** Who raised a candidate (SC-53): the AI picked it up from a conversation or a document, or a person put it forward. */
+export type DecisionOrigin = 'ai' | 'person';
 
 export interface Decision {
   id: string;
@@ -75,6 +80,10 @@ export interface Decision {
   classification: Classification;
   supersedes?: string;
   reason?: DecisionReason;
+  /** Not there on records made before SC-53. */
+  origin?: DecisionOrigin;
+  /** What the person who approved or rejected it wrote then (SC-53): why they accept it, or why not. */
+  outcomeNote?: string;
   /** A candidate: the approved decisions (on other topics) it replaces once nothing else that replaces them waits (#82). */
   replaces?: string[];
   /** A decision retired as superseded by decisions on other topics (#82). */
@@ -101,6 +110,8 @@ export interface DecisionView {
   approvedAt?: ISODateTime;
   sources: SourceRef[];
   reason?: DecisionReason;
+  /** What the approver wrote when approving (SC-53). */
+  outcomeNote?: string;
   /** Why it no longer applies: replaced by a newer decision, or ended with nothing in its place (#10). */
   retiredReason?: 'superseded' | 'expired';
 }

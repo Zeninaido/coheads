@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { can } from './permissions';
-import type { Classification, Decision, DecisionReason, DecisionValue, ISODate, SourceRef, SubjectRef } from './types';
+import type { Classification, Decision, DecisionOrigin, DecisionReason, DecisionValue, ISODate, SourceRef, SubjectRef } from './types';
 
 export interface ProposeInput {
   projectId: string;
@@ -13,6 +13,7 @@ export interface ProposeInput {
   validFrom?: ISODate;
   sources: SourceRef[];
   reason?: DecisionReason;
+  origin?: DecisionOrigin;
   /** Approved decisions on other topics this one replaces (#82). */
   replaces?: string[];
   by: SubjectRef;
@@ -30,7 +31,7 @@ const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
 /** Dates come back as text (`::text`) so no engine or time zone can shift them. */
 const DECISION_COLS = `id, workspace_id, project_id, topic_key, label, value, status, retired_reason,
   valid_from::text as valid_from, valid_to::text as valid_to, recorded_at, recorded_by,
-  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by, decided_on::text as decided_on`;
+  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by, decided_on::text as decided_on, origin, outcome_note`;
 
 function rowToDecision(r: any): Decision {
   return {
@@ -53,9 +54,24 @@ function rowToDecision(r: any): Decision {
     classification: r.classification,
     supersedes: r.supersedes ?? undefined,
     reason: r.reason ? parse(r.reason) : undefined,
+    origin: r.origin ?? undefined,
+    outcomeNote: r.outcome_note ?? undefined,
     replaces: r.replaces ? parse(r.replaces) : undefined,
     replacedBy: r.replaced_by ? parse(r.replaced_by) : undefined,
   };
+}
+
+/** A comment as it is kept: trimmed, at most 300 characters, and absent rather than empty. */
+export const cleanNote = (s: unknown): string | undefined => (typeof s === 'string' && s.trim() ? s.trim().slice(0, 300) : undefined);
+
+/**
+ * Whether the person must write a word before approving or rejecting (SC-53). Approving: only when no reason is
+ * written anywhere, so every decision ends up with one. Rejecting: only what another person put forward, because the
+ * answer goes back to them. Asked for where people press the button, not in approve() and reject(): records written
+ * by an older version have no comment and must still replay.
+ */
+export function noteNeeded(d: { origin?: DecisionOrigin | null; reason?: DecisionReason | null; recordedBy?: string }, action: 'approve' | 'reject', by: string): boolean {
+  return action === 'approve' ? !d.reason?.text : d.origin === 'person' && d.recordedBy !== by;
 }
 
 interface Named { id: string; name: string; aliases: string[] }
@@ -90,11 +106,11 @@ export async function propose(db: Db, input: ProposeInput): Promise<Decision> {
   const at = (input.at ?? new Date()).toISOString();
   return db.tx(async tx => {
     await tx.query(
-      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason, replaces, decided_on)
-       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::date)`,
+      `insert into decisions (id, workspace_id, project_id, topic_key, label, value, status, valid_from, recorded_by, sources, classification, recorded_at, reason, replaces, decided_on, origin)
+       values ($1,$2,$3,$4,$5,$6::jsonb,'candidate',$7::date,$8::jsonb,$9::jsonb,$10,$11,$12::jsonb,$13::jsonb,$14::date,$15)`,
       [id, p.workspace_id, input.projectId, input.topicKey, input.label, json(input.value), input.validFrom ?? null,
        json(input.by), json(input.sources), input.classification ?? p.default_classification, at, input.reason?.text ? json(input.reason) : null,
-       input.replaces?.length ? json(input.replaces) : null, input.decidedOn ?? null],
+       input.replaces?.length ? json(input.replaces) : null, input.decidedOn ?? null, input.origin ?? null],
     );
     await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1, $2, $3::jsonb, 'proposed')`, [id, at, json(input.by)]);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [id]);
@@ -106,7 +122,7 @@ export async function propose(db: Db, input: ProposeInput): Promise<Decision> {
  * Approve a candidate. The approved decision on the same topic is retired as superseded and its validity
  * closes at the new decision's start date. Approvers only; never exposed to AI clients.
  */
-export async function approve(db: Db, decisionId: string, approverId: string, at: Date = new Date()): Promise<Decision> {
+export async function approve(db: Db, decisionId: string, approverId: string, at: Date = new Date(), note?: string): Promise<Decision> {
   return db.tx(async tx => {
     const [cand] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1 for update`, [decisionId]);
     if (!cand) throw new Error('unknown decision');
@@ -125,10 +141,10 @@ export async function approve(db: Db, decisionId: string, approverId: string, at
         [prev.id, at.toISOString(), by, `superseded by ${decisionId}`]);
     }
     await tx.query(
-      `update decisions set status = 'approved', approved_by = $2::jsonb, approved_at = $3, valid_from = $4::date, supersedes = $5 where id = $1`,
-      [decisionId, by, at.toISOString(), validFrom, prev ? prev.id : null],
+      `update decisions set status = 'approved', approved_by = $2::jsonb, approved_at = $3, valid_from = $4::date, supersedes = $5, outcome_note = $6 where id = $1`,
+      [decisionId, by, at.toISOString(), validFrom, prev ? prev.id : null, note ?? null],
     );
-    await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1,$2,$3::jsonb,'approved')`, [decisionId, at.toISOString(), by]);
+    await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'approved',$4)`, [decisionId, at.toISOString(), by, note ?? null]);
     for (const rid of parse(cand.replaces) ?? []) await settleReplaced(tx, rid, at, by);
     const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1`, [decisionId]);
     return rowToDecision(row);
@@ -140,7 +156,7 @@ export async function reject(db: Db, decisionId: string, approverId: string, not
     const [cand] = await tx.query('select project_id, status from decisions where id = $1 for update', [decisionId]);
     if (!cand || cand.status !== 'candidate') throw new Error('only candidates can be rejected');
     if (!(await can(tx, approverId, 'approver', cand.project_id))) throw new Error('forbidden: not an approver of the project');
-    await tx.query(`update decisions set status = 'rejected' where id = $1`, [decisionId]);
+    await tx.query(`update decisions set status = 'rejected', outcome_note = $2 where id = $1`, [decisionId, note ?? null]);
     await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'rejected',$4)`,
       [decisionId, at.toISOString(), json({ type: 'user', id: approverId }), note ?? null]);
     const [r] = await tx.query('select replaces from decisions where id = $1', [decisionId]);
