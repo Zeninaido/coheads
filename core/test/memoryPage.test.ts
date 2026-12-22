@@ -9,7 +9,7 @@ import { join } from 'node:path';
 const P = 'Coheads開発';
 const root = mkdtempSync(join(tmpdir(), 'coheads-mempage-folder-'));
 const data = join(mkdtempSync(join(tmpdir(), 'coheads-mempage-data-')), '.coheads');
-const port = 43900 + Math.floor(Math.random() * 500);
+const port = 24900 + Math.floor(Math.random() * 500); // below the range outgoing connections take (32768-), which would make the page fail to open
 const base = `http://127.0.0.1:${port}`;
 let child: ChildProcess;
 let token = '';
