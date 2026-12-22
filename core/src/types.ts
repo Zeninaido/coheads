@@ -120,6 +120,8 @@ export interface ContextPack {
   generatedAt: ISODateTime;
   workspaceId: string;
   project?: { id: string; name: string; matchedBy: 'alias' | 'hint' | 'search' | 'contact' };
+  /** The request named a project that does not exist (or is not this person's): nothing else is filled in (SC-50). */
+  unknownProject?: { given: string; known: string[] };
   current: DecisionView[];
   previous: DecisionView[];
   open: OpenItem[];

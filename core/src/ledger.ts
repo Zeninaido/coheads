@@ -55,15 +55,25 @@ function rowToDecision(r: any): Decision {
   };
 }
 
+interface Named { id: string; name: string; aliases: string[] }
+
 /**
- * The project id for what the AI passed: the id itself, or the project's name or an alias ("A社", "エー社").
- * In a documents folder the id is the folder name, so an id copied from an example ("a-sha") would not match.
+ * The project meant by a given name: its id, name or an alias, exactly or after evening out width, case, spaces and
+ * a trailing 「案件」「の件」. Never a partial match: a name that only looks similar is another project (SC-50).
  */
-export async function resolveProjectId(db: Db, given: string): Promise<string> {
+export function projectNamed<P extends Named>(projects: P[], given: string): P | undefined {
   const g = given.trim();
-  const [p] = await db.query<{ id: string }>(
-    'select id from projects where id = $1 or name = $1 or $1 = any(aliases) order by (id = $1) desc limit 1', [g]);
-  return p?.id ?? g;
+  if (!g) return undefined;
+  const even = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+  const names = (p: P) => [p.id, p.name, ...p.aliases];
+  const find = (s: string) => projects.find(p => names(p).some(n => even(n) === s));
+  return projects.find(p => p.id === g) ?? projects.find(p => names(p).includes(g))
+    ?? find(even(g)) ?? find(even(g).replace(/(?:の案件|案件|の件)$/, ''));
+}
+
+/** The project id for what the AI passed (id, name or alias); left as given when there is no such project. */
+export async function resolveProjectId(db: Db, given: string): Promise<string> {
+  return projectNamed(await db.query<Named>('select id, name, aliases from projects order by id'), given)?.id ?? given.trim();
 }
 
 /** Record a candidate. Members may propose; nothing becomes current without an approver. */
