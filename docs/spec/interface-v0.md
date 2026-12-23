@@ -350,11 +350,9 @@ type DecisionOrigin = 'ai' | 'person';   // AI が会話や資料から拾った
 // Decision に origin?: DecisionOrigin と outcomeNote?: string（承認・却下した人のコメント、300字まで）。前の記録にはない。
 // 候補の SourceRef に quote?: string（根拠の元の文）。
 // propose_decision(s) に raised_by?: 'ai' | 'person'（省略時 ai）と quote。
-//   ai：source と quote が必須。source が doc: なら、quote が資料の本文になければ記録しない。person：reason が必須。
+//   ai：source と quote が必須。source が doc: なら、quote が資料の本文になければ記録しない。person：必須なし（SC-54）。
 // 共有フォルダの記録（v は 1 のまま、どれも任意）：proposed に origin、approved に note（rejected の note は前からある）。
-// 台帳：approve(decisionId, approverId, at?, note?)。noteNeeded(decision, action, by) は、コメントが必須かを返す：
-//   承認＝理由がないとき。却下＝origin が person で、出した人と却下する人が違うとき。
-//   確かめるのは承認ページ。approve／reject と記録の読み込みでは確かめない（前の版の記録も読むため）。
+// 台帳：approve(decisionId, approverId, at?, note?)。コメントはいつも任意（SC-54）。
 ```
 
 これまでの経緯（SC-29）：

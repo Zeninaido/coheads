@@ -1,5 +1,5 @@
-// Why a candidate was raised and why it was approved or rejected (SC-53): what the AI must bring, what a person must
-// write, and that both stay in the history. The page and the AI's server run on one shared folder.
+// Why a candidate was raised and why it was approved or rejected (SC-53): what the AI must bring, that people are never
+// stopped for a comment (SC-54), and that what they do write stays in the history. The page and the AI's server run on one shared folder.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, reset } from '../src/db';
-import { decisionsFor, noteNeeded } from '../src/ledger';
+import { decisionsFor } from '../src/ledger';
 import { seedBase } from '../src/seed';
 import { syncSharedLedger, writeEvent } from '../src/sharedLedger';
 
@@ -60,49 +60,42 @@ describe('候補を出すとき', () => {
     expect(await call('propose_decision', { ...c, source: 'doc:ない資料', quote: 'x' })).toContain('見つかりません');
     expect(events('proposed')).toHaveLength(0);
     // Marks and spacing in the document do not matter.
-    expect(await call('propose_decision', { ...c, source, quote: '決定：報告会は隔週で行う' })).toContain('承認する人が理由を一言書きます');
+    expect(await call('propose_decision', { ...c, source, quote: '決定：報告会は隔週で行う' })).toStartWith('候補として登録しました');
     expect(events('proposed')[0]).toMatchObject({ origin: 'ai', sources: [{ uri: source, quote: '決定：報告会は隔週で行う' }] });
     expect(events('proposed')[0].reason).toBeUndefined();
   }, 60000);
 
-  test('人が出した候補は、理由が必須。根拠の元の文は要らない', async () => {
+  test('人が出した候補は、理由も根拠の元の文もなくても記録する。理由があれば残す', async () => {
     const c = { project: P, label: '議事録の期限', text: '翌営業日までに送る', raised_by: 'person' };
-    expect(await call('propose_decision', c)).toContain('理由が一言必要です');
+    expect(await call('propose_decision', { ...c, label: '名札', text: '付ける' })).toStartWith('候補として登録しました');
     expect(await call('propose_decision', { ...c, reason: '遅いと先方の確認が漏れるため' })).toStartWith('候補として登録しました');
     expect(events('proposed').find(e => e.label === c.label)).toMatchObject({ origin: 'person', reason: { text: '遅いと先方の確認が漏れるため' } });
   }, 30000);
 });
 
 describe('承認・却下するとき', () => {
-  test('一言が要るのは、理由のない候補の承認と、ほかの人が出した候補の却下だけ', () => {
-    const reason = { text: 'r' };
-    expect(noteNeeded({ origin: 'ai', recordedBy: 'a' }, 'approve', 'b')).toBe(true);
-    expect(noteNeeded({ origin: 'ai', reason, recordedBy: 'a' }, 'approve', 'b')).toBe(false);
-    expect(noteNeeded({ origin: 'person', reason, recordedBy: 'a' }, 'approve', 'b')).toBe(false);
-    expect(noteNeeded({ origin: 'ai', recordedBy: 'a' }, 'reject', 'b')).toBe(false);
-    expect(noteNeeded({ origin: 'person', reason, recordedBy: 'a' }, 'reject', 'b')).toBe(true);
-    expect(noteNeeded({ origin: 'person', reason, recordedBy: 'a' }, 'reject', 'a')).toBe(false); // taking one's own back
-    expect(noteNeeded({ recordedBy: 'a' }, 'reject', 'b')).toBe(false); // recorded before SC-53
-  });
-
-  test('理由のない候補は、一言書くまで承認されない。書いたことは記録と AI に渡す文に残る', async () => {
+  test('コメントを書けば、記録と AI に渡す文に残る', async () => {
     const html = await get('/');
     expect(html).toContain('AI が拾った</span> 報告会');
     expect(html).toContain('人が出した</span> 議事録の期限');
     expect(html).toContain('元の文：「決定：報告会は隔週で行う」');
-    expect(html.split('理由がどこにも書かれていません').length).toBe(2); // only on the one without a reason
+    expect(html).not.toMatch(/必須|required/);
     const id = idOf('報告会');
-    expect(await post('/decide', [['id', id], ['do', 'approve'], ['note', '  ']])).toContain('まだ承認していません');
-    expect(events('approved')).toHaveLength(0);
     expect(await post('/decide', [['id', id], ['do', 'approve'], ['note', '毎週だと準備が追いつかない']])).toContain('承認しました');
     expect(events('approved')[0].note).toBe('毎週だと準備が追いつかない');
     expect(await get('/current')).toContain('承認した鈴木のコメント：毎週だと準備が追いつかない');
     expect(await call('get_context', { request: 'C社の報告会', project: P })).toContain('承認した人のコメント（社内向け）：毎週だと準備が追いつかない');
   }, 60000);
 
-  test('ほかの人が出した候補の却下には理由が要り、履歴に残る。自分の候補が却下されたら、理由つきで見える', async () => {
+  test('コメントが空でも、理由のない候補を承認でき、ほかの人が出した候補を却下できる', async () => {
+    expect(await post('/decide', [['id', idOf('名札')], ['do', 'approve'], ['note', '  ']])).toContain('「名札」を承認しました');
+    expect(events('approved').find(e => e.decisionId === idOf('名札'))).not.toHaveProperty('note');
+    writeEvent(root, { v: 1, type: 'proposed', at: new Date().toISOString(), by: '山本', decisionId: 'y-0', projectId: P, topicKey: 'topic.席順', label: '席順', value: { type: 'text', text: '固定する' }, sources: [], origin: 'person' });
+    expect(await post('/decide', [['id', 'y-0'], ['do', 'reject']])).toContain('「席順」を却下しました');
+  }, 60000);
+
+  test('却下のコメントは履歴に残る。自分の候補が却下されたら、理由つきで見える', async () => {
     writeEvent(root, { v: 1, type: 'proposed', at: new Date().toISOString(), by: '山本', decisionId: 'y-1', projectId: P, topicKey: 'topic.値引き', label: '値引き', value: { type: 'text', text: '1割まで認める' }, sources: [], reason: { text: '競合が下げたため' }, origin: 'person' });
-    expect(await post('/decide', [['id', 'y-1'], ['do', 'reject']])).toContain('まだ却下していません');
     expect(await post('/decide', [['id', 'y-1'], ['do', 'reject'], ['note', '利益が残らない']])).toContain('却下しました');
     expect(await get(`/project?view=${encodeURIComponent(P)}`)).toContain('鈴木のコメント：利益が残らない');
     expect(await call('get_context', { request: 'C社のこれまでの経緯は？', project: P })).toContain('却下した人のコメント（社内向け）：利益が残らない');
@@ -114,13 +107,12 @@ describe('承認・却下するとき', () => {
     expect(html).not.toContain('利益が残らない'); // 山本's, not this person's
   }, 60000);
 
-  test('まとめて承認：コメントが空なら理由のない候補だけ残し、書けば選んだ候補すべてに付く', async () => {
+  test('まとめて承認：コメントが空でも全部承認し、書けば選んだ候補すべてに付く', async () => {
     const add = (n: number, reason?: string) => writeEvent(root, { v: 1, type: 'proposed', at: new Date().toISOString(), by: '山本', decisionId: `b-${n}`, projectId: P, topicKey: `topic.b${n}`, label: `まとめ${n}`, value: { type: 'text', text: `内容${n}` }, sources: [], origin: 'ai', ...(reason ? { reason: { text: reason } } : {}) });
-    add(1, '理由あり'); add(2); add(3);
-    const first = await post('/decide-all', [['do', 'approve'], ['id', 'b-1'], ['id', 'b-2']]);
-    expect(first).toContain('1件を承認しました。「まとめ2」は、理由がどこにも書かれていないので残しました');
-    expect(await post('/decide-all', [['do', 'approve'], ['note', '定例で確かめた'], ['id', 'b-2'], ['id', 'b-3']])).toContain('2件を承認しました。');
-    expect(events('approved').filter(e => e.note === '定例で確かめた').map(e => e.decisionId)).toEqual(['b-2', 'b-3']);
+    add(1, '理由あり'); add(2); add(3); add(4);
+    expect(await post('/decide-all', [['do', 'approve'], ['id', 'b-1'], ['id', 'b-2']])).toContain('2件を承認しました。');
+    expect(await post('/decide-all', [['do', 'approve'], ['note', '定例で確かめた'], ['id', 'b-3'], ['id', 'b-4']])).toContain('2件を承認しました。');
+    expect(events('approved').filter(e => e.note === '定例で確かめた').map(e => e.decisionId)).toEqual(['b-3', 'b-4']);
   }, 60000);
 });
 

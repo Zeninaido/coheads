@@ -214,12 +214,9 @@ function isDay(s: string): boolean {
 /** Spacing, width and list marks do not matter when looking for a quoted line in a document. */
 const bare = (s: string) => s.normalize('NFKC').replace(/[\s*_`>#|-]+/g, '');
 
-/** What a candidate has to come with, by who raised it (SC-53): the AI's source and its words, a person's reason. */
+/** What a candidate the AI picked up has to come with (SC-53): its source and the words there. A person's needs nothing more (SC-54). */
 async function missingBasis(db: Db, c: Proposed): Promise<string | undefined> {
-  if (c.raised_by === 'person') {
-    return cleanNote(c.reason) ? undefined
-      : '利用者が自分から出す候補には、理由が一言必要です。なぜそう決めたかを利用者に聞き、答えのとおりに reason に入れて出し直してください。';
-  }
+  if (c.raised_by === 'person') return undefined;
   if (!c.source?.trim() || !cleanNote(c.quote)) {
     return '会話や資料から拾った候補には、根拠の場所（source）と、そこに書かれた元の文（quote）が必要です。会話なら利用者の発言をそのまま quote に入れて、出し直してください。';
   }
@@ -309,7 +306,6 @@ async function proposeOne(db: Db, project: string, c: Proposed): Promise<{ recor
   return {
     recorded: true,
     text: `候補として登録しました（ID ${d.id.slice(0, 8)}）。承認されるまで現行にはなりません。` +
-      (cleanNote(reason) ? '' : '理由の記載がないので、承認するときに、承認する人が理由を一言書きます。') +
       (bundles.length ? `「${bundles.map(b => b!.label).join('」「')}」に入っている決め事のうち、変えないものも、それぞれ replaces を付けた候補にしてください（出ていないと、承認したときにその決め事も旧くなります）。` : ''),
   };
 }
@@ -325,7 +321,7 @@ const CANDIDATE_FIELDS = {
   valid_from: z.string().optional().describe('いつから効くか（適用開始日）YYYY-MM-DD。決めた日とは別。言われていなければ省く（承認した日からになる）'),
   source: z.string().optional().describe('根拠。資料なら get_context が返した資料ID（doc:で始まる）、会話なら会議名など。raised_by が ai なら必須'),
   quote: z.string().optional().describe('根拠の元の文。資料の該当する行か、会話での発言を、書かれた・言われたとおりに写す（300字まで）。raised_by が ai なら必須'),
-  raised_by: z.enum(['ai', 'person']).optional().describe('だれが出した候補か。会話や資料から AI が拾ったものは ai（省略時）。利用者が自分から「これを決め事にしたい」と出したものは person（その場合は reason が必須。言われていなければ利用者に一言聞く）'),
+  raised_by: z.enum(['ai', 'person']).optional().describe('だれが出した候補か。会話や資料から AI が拾ったものは ai（省略時）。利用者が自分から「これを決め事にしたい」と出したものは person'),
   reason: z.string().optional().describe('決めた理由。会話や資料に理由として書かれていることだけ（候補の下書きに理由があればそのまま）。書かれていなければ推測で埋めずに省く'),
   replaces: z.array(z.string()).optional().describe('この候補で置き換える現行の決定の名前（論点が違うときだけ。同じ論点なら省く）。複数の決め事が入った決定を分けるときに使う'),
 };

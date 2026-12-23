@@ -64,16 +64,6 @@ function rowToDecision(r: any): Decision {
 /** A comment as it is kept: trimmed, at most 300 characters, and absent rather than empty. */
 export const cleanNote = (s: unknown): string | undefined => (typeof s === 'string' && s.trim() ? s.trim().slice(0, 300) : undefined);
 
-/**
- * Whether the person must write a word before approving or rejecting (SC-53). Approving: only when no reason is
- * written anywhere, so every decision ends up with one. Rejecting: only what another person put forward, because the
- * answer goes back to them. Asked for where people press the button, not in approve() and reject(): records written
- * by an older version have no comment and must still replay.
- */
-export function noteNeeded(d: { origin?: DecisionOrigin | null; reason?: DecisionReason | null; recordedBy?: string }, action: 'approve' | 'reject', by: string): boolean {
-  return action === 'approve' ? !d.reason?.text : d.origin === 'person' && d.recordedBy !== by;
-}
-
 interface Named { id: string; name: string; aliases: string[] }
 
 /**
