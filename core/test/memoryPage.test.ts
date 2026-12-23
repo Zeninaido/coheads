@@ -72,7 +72,6 @@ describe('メモと検索', () => {
     expect(bundle).toContain('候補にしていません');
     expect(existsSync(join(root, '.coheads', 'events')) ? events('proposed') : []).toHaveLength(0);
 
-    expect(await post('/memory/propose', { project: P, doc, label: '画面の色', text: '承認ページの画面の色は青のまま' })).toContain('理由を一言入れてください');
     const ok = await post('/memory/propose', { project: P, doc, label: '画面の色', text: '承認ページの画面の色は青のまま', reason: '緑は目が疲れる' });
     expect(ok).toContain('候補にしました');
     const [ev] = events('proposed');

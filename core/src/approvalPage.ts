@@ -11,7 +11,7 @@ import { buildContextPack, docCandidatesFor } from './contextPack';
 import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
-import { approve, cleanNote, expire, localDate, noteNeeded, propose, reject } from './ledger';
+import { approve, cleanNote, expire, localDate, propose, reject } from './ledger';
 import { getEmbedder } from './embed';
 import { noteContent, searchMemory, type MemoryHit } from './memory';
 import { writeNote } from './notes';
@@ -144,19 +144,13 @@ const BULK_CONFIRM = "var n=document.querySelectorAll('input[form=bulk]:checked'
 const ORIGIN: Record<DecisionOrigin, string> = { ai: 'AI が拾った', person: '人が出した' };
 const originMark = (o?: string | null) => (o === 'ai' || o === 'person' ? `<span class="from ${o}">${ORIGIN[o]}</span> ` : '');
 
-/** The comment box beside the two buttons. It is asked for only where noteNeeded() says so; the server checks again. */
-function decideForm(action: string, hidden: string, rejectLabel: string, d: Parameters<typeof noteNeeded>[0], user: string): string {
-  const approveNeeds = noteNeeded(d, 'approve', user), rejectNeeds = noteNeeded(d, 'reject', user);
-  const hint = approveNeeds ? '承認するなら必須：なぜこれを認めるか' : rejectNeeds ? '却下するなら必須：出した人に返す理由' : 'コメント（なくてもよい）';
+/** The comment box beside the two buttons. Never required: an empty one must not stop anyone (SC-54). */
+function decideForm(action: string, hidden: string, rejectLabel: string): string {
   // Enter in the box must not press the first button (approve) by itself.
-  return `<form method="post" action="${action}" onsubmit="return noteOk(event)"${approveNeeds ? ' data-approve="1"' : ''}${rejectNeeds ? ' data-reject="1"' : ''}>${tokenField}${hidden}
-         ${approveNeeds ? '<p class="note">理由がどこにも書かれていません。承認するときは、理由を一言書いてください。</p>' : ''}<input type="text" class="cmt" name="note" maxlength="300" aria-label="コメント" placeholder="${hint}" oninput="this.setCustomValidity('')" onkeydown="if(event.key==='Enter')event.preventDefault()">
+  return `<form method="post" action="${action}">${tokenField}${hidden}
+         <input type="text" class="cmt" name="note" maxlength="300" aria-label="コメント" placeholder="コメント（なくてもよい）" onkeydown="if(event.key==='Enter')event.preventDefault()">
          <button name="do" value="approve">承認する</button> <button name="do" value="reject" class="sub">${rejectLabel}</button></form>`;
 }
-const NOTE_SCRIPT = `<script>function noteOk(e){var b=e.submitter,i=e.target.elements.note;if(b&&e.target.hasAttribute('data-'+b.value)&&!i.value.trim()){i.setCustomValidity(b.value==='approve'?'承認する理由を一言書いてください。':'出した人に返す理由を一言書いてください。');i.reportValidity();return false}return true}</script>`;
-const needsNote = (label: string, action: string) => action === 'approve'
-  ? `まだ承認していません。「${label}」には理由がどこにも書かれていないので、承認する理由を一言書いてください。`
-  : `まだ却下していません。「${label}」は人が出した候補なので、出した人に返す理由を一言書いてください。`;
 
 /** Candidates this person put forward that someone else rejected in the last two weeks, with what they wrote. */
 async function returnedView(user: string, view?: string): Promise<string> {
@@ -200,7 +194,7 @@ async function candidatesView(user: string, view?: string, projects: ProjectRow[
     const src = (parse(r.sources) ?? []).map((s: any) => s.title ?? s.uri).join('、');
     const quotes = (parse(r.sources) ?? []).map((s: any) => s.quote).filter(Boolean);
     const buttons = r.mine
-      ? decideForm('/decide', `<input type="hidden" name="id" value="${esc(r.id)}">`, '却下する', { origin: r.origin, reason: parse(r.reason), recordedBy: by }, user)
+      ? decideForm('/decide', `<input type="hidden" name="id" value="${esc(r.id)}">`, '却下する')
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     const pick = bulk && r.mine ? `<label class="pick"><input type="checkbox" name="id" value="${esc(r.id)}" form="bulk"> 選ぶ</label> ` : '';
     return `<li><div class="t">${pick}${originMark(r.origin)}${esc(r.label)} → <b>${esc(shownValue(parse(r.value)))}</b></div>
@@ -214,11 +208,10 @@ async function candidatesView(user: string, view?: string, projects: ProjectRow[
     ? `<form id="bulk" method="post" action="/decide-all" onsubmit="${BULK_CONFIRM}">${tokenField}
        <p class="note">ふだんは1件ずつ、内容を読んで承認・却下してください。いくつかまとめるときは、下の各候補の「選ぶ」にチェックを入れてから押します。</p>
        ${PICK_ALL}
-       <p><input type="text" class="cmt" name="note" maxlength="300" aria-label="まとめて付けるコメント" placeholder="選んだ候補すべてに付けるコメント" onkeydown="if(event.key==='Enter')event.preventDefault()"><br><span class="note">空のままだと、理由のない候補は承認されずに残ります。</span></p>
+       <p><input type="text" class="cmt" name="note" maxlength="300" aria-label="まとめて付けるコメント" placeholder="選んだ候補すべてに付けるコメント（なくてもよい）" onkeydown="if(event.key==='Enter')event.preventDefault()"></p>
        <button name="do" value="approve">選んだ候補を承認する</button> <button name="do" value="reject" class="sub">選んだ候補を却下する</button></form>`
     : '';
   return `<h1>承認待ちの決定</h1>
-${NOTE_SCRIPT}
 ${all}
 ${elsewhere.length ? `<p class="note">ほかの案件の承認待ち：${elsewhere.map(p => `<a href="/?view=${encodeURIComponent(p.id)}">${esc(p.name)}（${p.pending}件）</a>`).join('、')}</p>` : ''}
 ${items ? items : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
@@ -251,7 +244,7 @@ async function docCandidatesView(user: string, view?: string): Promise<string> {
   const items = rows.map(({ c, project, mine }) => {
     const buttons = mine
       ? decideForm('/doc-decide', `<input type="hidden" name="project" value="${esc(c.projectId)}"><input type="hidden" name="doc" value="${esc(c.draft.sourceDocId)}"><input type="hidden" name="amount" value="${c.draft.amount}">`,
-        '候補にしない', { origin: 'ai', reason: c.draft.reason ? { text: c.draft.reason } : undefined }, user)
+        '候補にしない')
       : '<p class="note">承認できるのは、「承認する人」に載っている人だけです。</p>';
     return `<li><div class="t">${originMark('ai')}${esc(project)}：${esc(c.current.label)}</div>
 <table><tr><th>現行</th><th>資料の金額</th><th>有効日</th></tr>
@@ -269,7 +262,6 @@ async function decideFromDoc(user: string, projectId: string, docId: string, amo
   if (!found.mine) return friendly(new Error('not an approver'));
   const { c } = found;
   if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
-  if (!note && noteNeeded({ origin: 'ai', reason: c.draft.reason ? { text: c.draft.reason } : undefined }, action, user)) return needsNote(c.current.label, action);
   return withStore(async db => {
     const [doc] = await db.query<{ updated_at: string }>('select updated_at from documents where id = $1', [docId.replace(/^doc:/, '')]);
     const fields = {
@@ -300,11 +292,8 @@ async function decideFromDoc(user: string, projectId: string, docId: string, amo
 async function decide(user: string, id: string, action: string, note?: string): Promise<string> {
   if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
   return withStore(async db => {
-    const [d] = await db.query<any>('select label, status, origin, reason, recorded_by, project_id from decisions where id = $1', [id]);
+    const [d] = await db.query<any>('select label from decisions where id = $1', [id]);
     if (!d) return 'その候補は見つかりませんでした。';
-    // Someone who may not approve is told that, not asked for a comment.
-    if (!note && d.status === 'candidate' && await can(db, user, 'approver', d.project_id)
-      && noteNeeded({ origin: d.origin, reason: parse(d.reason), recordedBy: parse(d.recorded_by)?.id }, action, user)) return needsNote(d.label, action);
     const at = new Date();
     if (FOLDER) {
       const ev = action === 'approve'
@@ -416,18 +405,15 @@ async function decideAll(user: string, ids: string[], action = 'approve', note?:
   if (!ids.length) return '選ばれた候補がありません。';
   if (action !== 'approve' && action !== 'reject') return 'その操作はできません。';
   const done: string[] = [];
-  const waiting: string[] = [];
   for (const id of ids) {
-    const state = await withStore(async db => {
-      const [d] = await db.query<any>(`select label, project_id, origin, reason, recorded_by from decisions where id = $1 and status = 'candidate'`, [id]);
-      if (!d || !(await can(db, user, 'approver', d.project_id))) return undefined;
-      return { label: d.label as string, needs: !note && noteNeeded({ origin: d.origin, reason: parse(d.reason), recordedBy: parse(d.recorded_by)?.id }, action, user) };
+    const ok = await withStore(async db => {
+      const [d] = await db.query<any>(`select project_id from decisions where id = $1 and status = 'candidate'`, [id]);
+      return !!d && await can(db, user, 'approver', d.project_id);
     });
-    if (state?.needs) waiting.push(state.label);
-    else if (state) { await decide(user, id, action, note); done.push(id); }
+    if (ok) { await decide(user, id, action, note); done.push(id); }
   }
-  const skipped = ids.length - done.length - waiting.length;
-  return `${done.length}件を${action === 'approve' ? '承認' : '却下'}しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}${waiting.length ? `「${waiting.join('」「')}」は、${action === 'approve' ? '理由がどこにも書かれていない' : '人が出した候補な'}ので残しました。コメントを一言書いてから、もう一度押してください。` : ''}`;
+  const skipped = ids.length - done.length;
+  return `${done.length}件を${action === 'approve' ? '承認' : '却下'}しました。${skipped ? `${skipped}件は、すでに承認・却下されていたか、承認できない候補のため、そのままにしました。` : ''}`;
 }
 
 // ---- 承認する人 ----
@@ -750,7 +736,7 @@ function proposeForm(projectId: string, docId: string, snippet: string): string 
 <form method="post" action="/memory/propose">${tokenField}<input type="hidden" name="project" value="${esc(projectId)}"><input type="hidden" name="doc" value="${esc(docId)}">
 <label class="note">論点の名前（例：ChatGPT 対応、提案価格）</label><input type="text" name="label" required maxlength="40">
 <label class="note">決め事（1つだけ。2つ以上なら、1つずつ候補にする）</label><input type="text" name="text" required maxlength="300" value="${esc(draft)}">
-<label class="note">理由（なぜそう決めるか、一言）</label><input type="text" name="reason" required maxlength="300">
+<label class="note">理由（なくてもよい）</label><input type="text" name="reason" maxlength="300">
 <button>候補にする</button> <span class="note">承認されるまで決め事にはなりません。</span></form></details>`;
 }
 
@@ -840,7 +826,6 @@ async function proposeFromMemo(user: string, f: URLSearchParams): Promise<string
   const text = (f.get('text') ?? '').trim().slice(0, 300);
   const reason = (f.get('reason') ?? '').trim().slice(0, 300);
   if (!label || !text) return '論点の名前と決め事を入れてください。';
-  if (!reason) return '候補にしていません。なぜそう決めるか、理由を一言入れてください。';
   const several = severalDecisions(label, text);
   if (several) return `候補にしていません。1件に複数の決め事が入っています（${several}）。1つずつ候補にしてください。`;
   return withStore(async db => {
@@ -857,7 +842,7 @@ async function proposeFromMemo(user: string, f: URLSearchParams): Promise<string
       value: { type: 'text' as const, text },
       sources: [{ adapterId: 'folder', uri: docId, title: doc.title, updatedAt: new Date(doc.updated_at).toISOString() }],
       // The person's own words, typed here: not something the note says.
-      reason: { text: reason },
+      ...(reason ? { reason: { text: reason } } : {}),
       origin: 'person' as const,
     };
     const id = randomUUID();
