@@ -28,5 +28,6 @@ test('時計がずれて承認より前に書かれても承認のあとに当�
   await recordAndApply(db, root, { v: 1, type: 'end_kept', at: '2025-12-03T00:00:00.000Z', by: '佐藤', decisionId: 'h' }, [P]);
   expect((await now()).endSuggested).toBeUndefined();
   await expect(recordAndApply(db, root, { v: 1, type: 'end_suggested', at: '2025-12-04T00:00:00.000Z', by: '鈴木', decisionId: 'h', source }, [P])).rejects.toThrow('already kept');
+  await reset(db); // the store may be one PostgreSQL server shared with the other tests
   await db.close();
 }, 30000);

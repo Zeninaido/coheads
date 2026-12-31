@@ -50,9 +50,12 @@ beforeAll(async () => {
   put('hold', '統合の保留', '修正が済むまで統合を保留する。');
   put('report', '1週間の報告', '12/8 に数をまとめて報告する。');
   put('rule', '出す回数', '月2回出す');
+  // Its own store, also when the suite runs on one PostgreSQL server: the project made here must not reach other tests.
+  const own: Record<string, string | undefined> = { ...process.env };
+  delete own.SB_DATABASE_URL; delete own.SB_ENGINE;
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: ['run', join(import.meta.dir, '..', 'src', 'mcp.ts')],
-    env: { ...process.env, SB_FOLDER: root, SB_USER: 'Hiroto', SB_DATA_DIR: join(mkdtempSync(join(tmpdir(), 'coheads-end-data-')), 'd'), SB_APPROVAL_PORT: String(port), SB_EMBED: 'off' } as Record<string, string>,
+    env: { ...own, SB_FOLDER: root, SB_USER: 'Hiroto', SB_DATA_DIR: join(mkdtempSync(join(tmpdir(), 'coheads-end-data-')), 'd'), SB_APPROVAL_PORT: String(port), SB_EMBED: 'off' } as Record<string, string>,
   }));
   for (let i = 0; i < 50; i++) { try { await page(); break; } catch { await Bun.sleep(100); } }
 }, 30000);
