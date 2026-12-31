@@ -44,6 +44,10 @@
       "description": "複数の決定を、1件ずつ別々の候補としてまとめて登録する（承認は人が行う）"
     },
     {
+      "name": "suggest_end",
+      "description": "終わっていそうな現行の決定を、根拠つきで知らせる（終わらせるのは人が行う）"
+    },
+    {
       "name": "create_project",
       "description": "新しい案件を作る"
     }

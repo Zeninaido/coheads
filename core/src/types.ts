@@ -59,6 +59,16 @@ export interface SourceRef {
 /** Who raised a candidate (SC-53): the AI picked it up from a conversation or a document, or a person put it forward. */
 export type DecisionOrigin = 'ai' | 'person';
 
+/** Someone found that an approved decision seems to be over (SC-55). It still applies until a person ends it. */
+export interface EndSuggestion {
+  at: ISODateTime;
+  by: SubjectRef;
+  /** Where that is written, with the words there in `quote`. */
+  source: SourceRef;
+  /** The day it was over, when known. */
+  endedOn?: ISODate;
+}
+
 export interface Decision {
   id: string;
   workspaceId: string;
@@ -88,6 +98,10 @@ export interface Decision {
   replaces?: string[];
   /** A decision retired as superseded by decisions on other topics (#82). */
   replacedBy?: string[];
+  /** It seems to be over; waiting for a person (SC-55). Kept after it is ended, as the grounds. */
+  endSuggested?: EndSuggestion;
+  /** A person said it still holds, and the grounds they had seen by then (SC-55). */
+  endKept?: { at: ISODateTime; by: SubjectRef; seen: string[] };
 }
 
 export interface OpenItem {
@@ -146,6 +160,10 @@ export interface ContextPack {
   conflicts?: import('./conflicts').MoneyConflict[];
   /** Deadlines (納期・稼働日) that disagree across documents while the team has recorded none for that topic (#9). */
   dateConflicts?: import('./conflicts').DateConflict[];
+  /** Current decisions that may be over: a person has yet to say (SC-55). */
+  maybeEnded?: { label: string; why: string }[];
+  /** Current decisions written with a condition or for the time being, not yet known to be over (SC-55). */
+  conditional?: string[];
   /** Newer documents that state a decided amount different from the current one; not recorded until approved (SC-23). */
   docCandidates?: import('./conflicts').DocCandidate[];
   /** The project's story in date order, when the request asks about it ("これまでの経緯"). */

@@ -40,7 +40,7 @@ function decisionText(d: Decision, shownAsCurrent = false): string {
   const who = d.approvedBy?.id ? `${d.approvedBy.id}が承認` : '承認';
   const from = (d.decidedOn && d.decidedOn !== d.validFrom ? `、${d.decidedOn}に決定` : '') + (d.validFrom ? `、${d.validFrom}から有効` : '');
   const ended = d.status === 'retired' && d.validTo
-    ? d.retiredReason === 'expired' ? `（${d.validTo}で終了。置き換える決定はない）` : `（${d.validTo}に、後の決定で置き換え）`
+    ? d.retiredReason === 'expired' ? `（${d.validTo}で終了。置き換える決定はない${d.endSuggested?.source.quote ? `。終わった根拠：${d.endSuggested.source.title ?? d.endSuggested.source.uri}「${d.endSuggested.source.quote}」` : ''}）` : `（${d.validTo}に、後の決定で置き換え）`
     : '';
   // Already written out, with its reason, under the current decisions: here only when, who and a short value (#65).
   if (shownAsCurrent) {

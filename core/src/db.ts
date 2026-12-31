@@ -126,6 +126,9 @@ export async function migrate(db: Db) {
     -- Who raised the candidate ('ai' or 'person'), and what the approver wrote on approving or rejecting it (SC-53).
     alter table decisions add column if not exists origin text;
     alter table decisions add column if not exists outcome_note text;
+    -- Someone found it seems to be over, and a person said it still holds (SC-55).
+    alter table decisions add column if not exists end_suggested jsonb;
+    alter table decisions add column if not exists end_kept jsonb;
     create unique index if not exists decisions_one_approved on decisions (project_id, topic_key) where status = 'approved';
     create table if not exists decision_events (
       seq bigserial primary key,
