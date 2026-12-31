@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from './db';
-import { approve, cleanNote, expire, propose, reject, replace } from './ledger';
+import { approve, cleanNote, expire, keepGoing, propose, reject, replace, suggestEnd } from './ledger';
 import { grant } from './permissions';
 import type { Classification, DecisionOrigin, DecisionReason, DecisionValue, ISODate, SourceRef } from './types';
 
@@ -34,13 +34,16 @@ export type LedgerEvent =
   | { v: 1; type: 'expired'; at: string; by: string; decisionId: string; validTo: string; note?: string } // ended, no replacement (#10)
   // Replaced by approved decisions on other topics: one that held several, split one per decision (#82). Not deleted.
   | { v: 1; type: 'replaced'; at: string; by: string; decisionId: string; replacedBy: string[]; validTo?: string; note?: string }
+  // It seems to be over, with where that is written; and a person saying it still holds (SC-55). Neither ends it.
+  | { v: 1; type: 'end_suggested'; at: string; by: string; decisionId: string; source: SourceRef; endedOn?: ISODate }
+  | { v: 1; type: 'end_kept'; at: string; by: string; decisionId: string }
   | { v: 1; type: 'approver_added' | 'approver_removed'; at: string; by: string; name: string }
   // Which version each member runs, written once per member and version, so members on an older one are told (#1).
   | { v: 1; type: 'version_used'; at: string; by: string; version: string };
 
 export type ApproverEvent = Extract<LedgerEvent, { name: string }>;
 const isApproverEvent = (ev: LedgerEvent): ev is ApproverEvent => ev.type === 'approver_added' || ev.type === 'approver_removed';
-const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'replaced', 'approver_added', 'approver_removed', 'version_used']);
+const KNOWN_TYPES = new Set(['proposed', 'approved', 'rejected', 'expired', 'replaced', 'end_suggested', 'end_kept', 'approver_added', 'approver_removed', 'version_used']);
 // A record this version cannot read (a newer Coheads wrote it). It is skipped, and noted so people are told to update.
 const NEWER = 'newer version: ';
 const WAITING = 'waiting for candidate: ';
@@ -127,7 +130,7 @@ async function applyApproverChange(db: Db, root: string, ev: ApproverEvent, proj
 async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: string[]): Promise<string | undefined> {
   if ((ev as { v?: number }).v !== 1 || !KNOWN_TYPES.has(ev.type)) return NEWER + String((ev as { type?: unknown }).type);
   const at = new Date(ev.at);
-  if (ev.type === 'expired') {
+  if (ev.type === 'expired' || ev.type === 'end_suggested' || ev.type === 'end_kept') {
     // Its approval has not arrived yet (clocks, sync): wait for it like an approval waits for its candidate.
     const [d] = await db.query<{ status: string }>('select status from decisions where id = $1', [ev.decisionId]);
     if (!d || d.status === 'candidate') return WAITING + ev.decisionId;
@@ -158,6 +161,12 @@ async function applyOne(db: Db, root: string, ev: LedgerEvent, projectIds: strin
     await reject(db, ev.decisionId, ev.by, cleanNote(ev.note), at);
   } else if (ev.type === 'expired') {
     await expire(db, ev.decisionId, ev.by, String(ev.validTo ?? ''), ev.note, at);
+  } else if (ev.type === 'end_suggested') {
+    if (typeof ev.source?.uri !== 'string') return 'no source';
+    await suggestEnd(db, ev.decisionId, { by: { type: 'user', id: ev.by }, source: ev.source, trusted: true,
+      endedOn: /^\d{4}-\d{2}-\d{2}$/.test(ev.endedOn ?? '') ? ev.endedOn : undefined }, at);
+  } else if (ev.type === 'end_kept') {
+    await keepGoing(db, ev.decisionId, ev.by, at);
   } else if (ev.type === 'replaced') {
     await replace(db, ev.decisionId, ev.by, ev.replacedBy, ev.validTo, ev.note, at);
   } else if (isApproverEvent(ev)) {
@@ -249,7 +258,7 @@ export function candidatesFirst<T extends [string, LedgerEvent]>(events: T[]): T
   };
   const proposedAt = firstOf('proposed'), approvedAt = firstOf('approved');
   const need = (e: LedgerEvent) => e.type === 'approved' || e.type === 'rejected' ? proposedAt.get(e.decisionId)
-    : e.type === 'expired' ? approvedAt.get(e.decisionId)
+    : e.type === 'expired' || e.type === 'end_suggested' || e.type === 'end_kept' ? approvedAt.get(e.decisionId)
     : e.type === 'replaced' ? Math.max(-1, ...[e.decisionId, ...(e.replacedBy ?? [])].map(id => approvedAt.get(id) ?? -1)) : undefined;
   const after = new Map<number, T[]>();
   const out: T[] = [];
@@ -314,7 +323,7 @@ export const NEWER_VERSION_CAUTION = 'チームの誰かが新しい版を使っ
  */
 export async function recordAndApply(db: Db, root: string, ev: LedgerEvent, projectIds: string[]) {
   await ensureTables(db);
-  if (ev.type === 'approved' || ev.type === 'rejected' || ev.type === 'expired') {
+  if (ev.type === 'approved' || ev.type === 'rejected' || ev.type === 'expired' || ev.type === 'end_suggested' || ev.type === 'end_kept') {
     // Never write an approval earlier than its candidate (this clock may be behind the proposer's, #61):
     // the file name, and so the replay order, then puts it after the candidate on every machine.
     const [d] = await db.query<{ recorded_at: string | Date }>('select coalesce(approved_at, recorded_at) as recorded_at from decisions where id = $1', [ev.decisionId]);

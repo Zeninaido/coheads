@@ -43,6 +43,11 @@ export function renderCopyText(p: ContextPack): string {
       lines.push(`- ${d.label}：${v(d)}／${d.decidedOn && d.decidedOn !== d.validFrom ? `${d.decidedOn}に決定、` : ''}${d.validFrom}から有効${approved ? `（チームで${approved}に承認）` : ''}${d.reason ? `／理由：${d.reason.text}${d.reason.title ? `（${d.reason.title}）` : ''}` : ''}${d.outcomeNote ? `／承認した人のコメント（社内向け）：${d.outcomeNote}` : ''}`);
     }
   }
+  if (p.maybeEnded?.length) {
+    lines.push('', '■ 終わっているかもしれない現行の決定（人が承認ページで終わらせるまでは現行）');
+    for (const m of p.maybeEnded) lines.push(`- ${m.label}：${m.why}`);
+  }
+  if (p.conditional?.length) lines.push('', '■ 期限や条件つきの現行の決定（条件が済んだかは、この記録では分からない）', `- ${p.conditional.slice(0, 8).join('、')}${p.conditional.length > 8 ? `、ほか${p.conditional.length - 8}件` : ''}`);
   if (p.previous.length) {
     lines.push('', '■ 失効した旧決定');
     for (const d of p.previous) lines.push(`- ${d.label}：${v(d)}／${d.validTo}に失効${d.retiredReason === 'expired' ? '（置き換える決定はない。この件の現行の決定はない）' : ''}`);

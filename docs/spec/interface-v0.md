@@ -315,6 +315,18 @@ interface DecisionReason {
 // Context Pack：同じ件に現行の決定がなければ previous に入る（retiredReason 'expired'）。
 ```
 
+終わっていそうな決定（SC-55）：
+
+```ts
+interface EndSuggestion { at: ISODateTime; by: SubjectRef; source: SourceRef; endedOn?: ISODate } // source.quote に根拠の元の文
+// Decision に endSuggested?: EndSuggestion、endKept?: { at, by, seen: string[] }（人が「まだ続いている」とした記録と、そのとき見た根拠）。
+// 台帳：suggestEnd(decisionId, { by, source, endedOn? })＝メンバー。keepGoing(decisionId, approverId)＝承認する人だけ。どちらも status は 'approved' のまま。
+// 終わらせるのは expire だけ。
+// 共有フォルダの記録：{ v: 1, type: 'end_suggested', at, by, decisionId, source, endedOn? }、{ v: 1, type: 'end_kept', at, by, decisionId }。
+// suggest_end({ project, label, source, quote, ended_on? })：source と quote は必須。承認済みの決定の名前（label）で指す。
+// Context Pack：maybeEnded?: { label, why }[]（終わっていそうな現行の決定）、conditional?: string[]（期限や条件つきの現行の決定の名前）。
+```
+
 1件に1つの決め事と、分けて置き換える（SC-47、#82）：
 
 ```ts

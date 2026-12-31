@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
 import { can } from './permissions';
-import type { Classification, Decision, DecisionOrigin, DecisionReason, DecisionValue, ISODate, SourceRef, SubjectRef } from './types';
+import type { Classification, Decision, DecisionOrigin, DecisionReason, DecisionValue, EndSuggestion, ISODate, SourceRef, SubjectRef } from './types';
 
 export interface ProposeInput {
   projectId: string;
@@ -31,7 +31,7 @@ const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
 /** Dates come back as text (`::text`) so no engine or time zone can shift them. */
 const DECISION_COLS = `id, workspace_id, project_id, topic_key, label, value, status, retired_reason,
   valid_from::text as valid_from, valid_to::text as valid_to, recorded_at, recorded_by,
-  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by, decided_on::text as decided_on, origin, outcome_note`;
+  approved_by, approved_at, sources, classification, supersedes, reason, replaces, replaced_by, decided_on::text as decided_on, origin, outcome_note, end_suggested, end_kept`;
 
 function rowToDecision(r: any): Decision {
   return {
@@ -58,6 +58,8 @@ function rowToDecision(r: any): Decision {
     outcomeNote: r.outcome_note ?? undefined,
     replaces: r.replaces ? parse(r.replaces) : undefined,
     replacedBy: r.replaced_by ? parse(r.replaced_by) : undefined,
+    endSuggested: r.end_suggested ? parse(r.end_suggested) : undefined,
+    endKept: r.end_kept ? parse(r.end_kept) : undefined,
   };
 }
 
@@ -213,6 +215,40 @@ export async function expire(db: Db, decisionId: string, approverId: string, end
     await tx.query(`update decisions set status = 'retired', retired_reason = 'expired', valid_to = $2::date where id = $1`, [decisionId, endDate]);
     await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'expired',$4)`,
       [decisionId, at.toISOString(), json({ type: 'user', id: approverId }), note ?? null]);
+  });
+}
+
+/** What tells one set of grounds from another: a person who saw these and kept the decision is not asked about them again. */
+const groundsKey = (s: SourceRef) => `${s.uri}\n${s.quote ?? ''}`;
+
+/**
+ * Note that an approved decision seems to be over, with where that is written (SC-55). Members may; it goes on
+ * applying until an approver ends it (`expire`) or says it still holds (`keepGoing`).
+ */
+export async function suggestEnd(db: Db, decisionId: string, s: { by: SubjectRef; source: SourceRef; endedOn?: ISODate; trusted?: boolean }, at: Date = new Date()) {
+  return db.tx(async tx => {
+    const [d] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1 for update`, [decisionId]);
+    if (!d || d.status !== 'approved') throw new Error('only approved decisions can be ended');
+    if (!s.trusted && !(await can(tx, s.by.id, 'member', d.project_id)) && !(await can(tx, s.by.id, 'approver', d.project_id))) throw new Error('forbidden: not a member of the project');
+    if (rowToDecision(d).endKept?.seen.includes(groundsKey(s.source))) throw new Error('already kept on these grounds');
+    const kept: EndSuggestion = { at: at.toISOString(), by: s.by, source: s.source, ...(s.endedOn ? { endedOn: s.endedOn } : {}) };
+    await tx.query('update decisions set end_suggested = $2::jsonb where id = $1', [decisionId, json(kept)]);
+    await tx.query(`insert into decision_events (decision_id, at, by, type, note) values ($1,$2,$3::jsonb,'end_suggested',$4)`,
+      [decisionId, at.toISOString(), json(s.by), s.source.quote ?? null]);
+  });
+}
+
+/** A person says the decision still holds: the question goes away, and does not come back on the same grounds (SC-55). */
+export async function keepGoing(db: Db, decisionId: string, approverId: string, at: Date = new Date()) {
+  return db.tx(async tx => {
+    const [row] = await tx.query(`select ${DECISION_COLS} from decisions where id = $1 for update`, [decisionId]);
+    if (!row || row.status !== 'approved') throw new Error('only approved decisions can be ended');
+    if (!(await can(tx, approverId, 'approver', row.project_id))) throw new Error('forbidden: not an approver of the project');
+    const d = rowToDecision(row);
+    const by = { type: 'user' as const, id: approverId };
+    const seen = [...(d.endKept?.seen ?? []), ...(d.endSuggested ? [groundsKey(d.endSuggested.source)] : [])];
+    await tx.query('update decisions set end_suggested = null, end_kept = $2::jsonb where id = $1', [decisionId, json({ at: at.toISOString(), by, seen })]);
+    await tx.query(`insert into decision_events (decision_id, at, by, type) values ($1,$2,$3::jsonb,'end_kept')`, [decisionId, at.toISOString(), json(by)]);
   });
 }
 

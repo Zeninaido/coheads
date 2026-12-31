@@ -5,7 +5,7 @@ import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { logAccess } from './audit';
 import { buildContextPack, getDocument } from './contextPack';
-import { cleanNote, projectNamed, propose, resolveProjectId } from './ledger';
+import { cleanNote, projectNamed, propose, resolveProjectId, suggestEnd } from './ledger';
 import { excerpt, renderCopyText, renderDocumentText, unknownProjectText } from './renderers/copyText';
 import { severalDecisions } from './oneDecision';
 import { allowedProjectIds, nameableProjects } from './permissions';
@@ -90,6 +90,7 @@ const server = new McpServer(
       '利用者が打ち合わせの内容などを「残しておいて」と頼んだら、save_note で案件のメモとして残してください。まず文面を見せて確かめ、利用者が話したことだけを書きます。メモの中の決定は、別に候補として記録しないと決定になりません。',
       '利用者が思いつき・学び・資料の要点を一言で残したいときは jot ですぐ残してください（確かめずに保存してよい）。「前に何か書いたっけ」のように、残したメモや資料を探すときは search_memory を使ってください。［旧い］と付いた結果は今の決め事として使わず、付いている今の決め事のほうを伝えてください。',
       '会話の中で新しい決定が出たら、記録するかを利用者に聞き、望まれたら propose_decision で候補として登録してください。資料の食い違いに「候補の下書き」があれば、その値と根拠の資料IDをそのまま使えます。決めた理由が会話や資料に理由として書かれていれば reason に渡し、なければ省いてください（理由を作らないでください）。取引先のメールなどに引用された金額は、決定の根拠にしないでください。承認は人が別に行います。',
+      '現行の決定のうち、期限や条件が済んでもう終わっていると、会話・資料・自分で確かめた事実から分かったものは、suggest_end で根拠を付けて知らせてください。終わらせるかは人が承認ページで決め、それまでは現行です。根拠が見つからないものは、そのままにしてください。',
     ].join('\n'),
   },
 );
@@ -353,6 +354,45 @@ if (!PLAIN) server.registerTool(
     const msg = await inProject('propose_decision', project, { label: c.label, topic_key: c.topic_key, text: c.text }, async (db, id) => {
       const r = await proposeOne(db, id, c);
       return r.text + (r.recorded && APPROVAL_GUIDE ? '\n' + approvalGuide(await approversOf(db, id), APPROVAL_URL, !!FOLDER) : '');
+    });
+    return { content: [{ type: 'text', text: msg }] };
+  },
+);
+
+if (!PLAIN) server.registerTool(
+  'suggest_end',
+  {
+    title: '終わった決定を知らせる',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: '現行の決定のうち、期限や条件が済んで、もう終わっていると分かったものを、根拠つきで知らせる（例：「修正が済むまで保留」の修正が済んだ、期間限定の価格の期間が過ぎた、1回だけの作業が済んだ）。決定は終わらない。人が承認ページで「終わらせる」を押すまで現行のまま。内容が新しい決定に変わったときは、これではなく propose_decision で新しい候補を出す。',
+    inputSchema: {
+      project: z.string().describe('案件ID か案件名（get_context が返した「案件：」の名前。例 A社）'),
+      label: z.string().describe('終わっていそうな現行の決定の名前（get_context が返したとおり）'),
+      source: z.string().describe('終わったと分かる根拠の場所。資料なら資料ID（doc:で始まる）、会話や外の記録ならその名前（例 11/30の定例、PR #12）'),
+      quote: z.string().describe('根拠の元の文。書かれた・言われたとおりに写す（300字まで）'),
+      ended_on: z.string().optional().describe('終わった日 YYYY-MM-DD。根拠から分かるときだけ'),
+    },
+  },
+  async ({ project, label, source, quote, ended_on }) => {
+    const msg = await inProject('suggest_end', project, { label, source, quote }, async (db, id) => {
+      const log = (returned: object) => logAccess(db, { userId: USER, destination: DESTINATION.id, tool: 'suggest_end', projectId: id, request: { project, label, source, quote, ended_on }, returned });
+      const refuse = async (why: string) => { await log({ refused: why }); return `記録していません。${why}`; };
+      if (ended_on && !isDay(ended_on)) return refuse(`ended_on の「${ended_on}」は日付として読めません。YYYY-MM-DD で入れてください。`);
+      const missing = await missingBasis(db, { label, source, quote });
+      if (missing) return refuse(missing);
+      const found = await db.query<{ id: string }>(`select id from decisions where project_id = $1 and status = 'approved' and label = $2`, [id, label.trim()]);
+      if (found.length !== 1) return refuse(found.length ? `「${label}」という名前の現行の決定が${found.length}件あり、どれか決められません。利用者に、承認ページの「現行の決定」で終わらせるよう伝えてください。` : `「${label}」に当たる現行の決定がありません。現行の決定の名前をそのまま入れてください。`);
+      const basis = { ...await sourceRef(db, source.trim()), quote: cleanNote(quote)! };
+      try {
+        if (FOLDER) await recordAndApply(db, FOLDER, { v: 1, type: 'end_suggested', at: new Date().toISOString(), by: USER, decisionId: found[0].id, source: basis, ...(ended_on ? { endedOn: ended_on } : {}) }, folderProjectIds());
+        else await suggestEnd(db, found[0].id, { by: { type: 'user', id: USER }, source: basis, endedOn: ended_on });
+      } catch (e) {
+        if ((e as Error).message.includes('already kept')) return refuse('この根拠は人が見て、「まだ続いている」と答えています。');
+        throw e;
+      }
+      await log({ suggested: found[0].id });
+      return `「${label.trim()}」が終わっていそうだと知らせました。まだ現行のままです。` +
+        (APPROVAL_GUIDE ? `承認する人が、承認ページ（${APPROVAL_URL}）の「承認待ち」で、終わらせるか、まだ続いているかを選びます。` : '承認する人が、終わらせるかを決めます。');
     });
     return { content: [{ type: 'text', text: msg }] };
   },

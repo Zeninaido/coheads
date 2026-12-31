@@ -11,7 +11,8 @@ import { buildContextPack, docCandidatesFor } from './contextPack';
 import type { DocCandidate } from './conflicts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from './db';
-import { approve, cleanNote, expire, localDate, propose, reject } from './ledger';
+import { approve, cleanNote, decisionsFor, expire, keepGoing, localDate, propose, reject } from './ledger';
+import { defaultEnd, maybeEnded, nextDay, type MaybeEnded } from './endings';
 import { getEmbedder } from './embed';
 import { noteContent, searchMemory, type MemoryHit } from './memory';
 import { writeNote } from './notes';
@@ -202,6 +203,7 @@ async function candidatesView(user: string, view?: string, projects: ProjectRow[
   };
   const items = byProject(rows, view, r => r.project, card);
   const fromDocs = await docCandidatesView(user, view);
+  const ending = await endingView(user, view);
   // Several at once only by choice (#82): each candidate stays readable on its own card, and only the ones ticked
   // there are approved or rejected. Nothing is ticked to begin with, so a candidate arriving meanwhile is never taken.
   const all = bulk
@@ -216,8 +218,58 @@ ${all}
 ${elsewhere.length ? `<p class="note">ほかの案件の承認待ち：${elsewhere.map(p => `<a href="/?view=${encodeURIComponent(p.id)}">${esc(p.name)}（${p.pending}件）</a>`).join('、')}</p>` : ''}
 ${items ? items : fromDocs ? '' : '<p>承認待ちの決定はありません。</p>'}
 ${fromDocs}
+${ending}
 ${await returnedView(user, view)}
 <p class="note">承認すると、その決定が「現行」になり、同じ論点の古い決定は失効します。${FOLDER ? 'チームの共有フォルダにも記録され、同期されると、ほかのメンバーの AI にも届きます。' : ''}</p>`;
+}
+
+// ---- 終わっていそうな決定（SC-55） ----
+
+async function endingRows(user: string, view?: string): Promise<{ m: MaybeEnded; project: string; mine: boolean }[]> {
+  const today = localDate(new Date());
+  return withStore(async db => {
+    const out = [];
+    const ps = await db.query<{ id: string; name: string }>('select id, name from projects where id = any($1::text[]) order by name', [view ? [view] : await allowedProjectIds(db, user)]);
+    for (const p of ps) {
+      const mine = await can(db, user, 'approver', p.id);
+      for (const m of maybeEnded(await decisionsFor(db, p.id), today, iso => localDate(new Date(iso)))) out.push({ m, project: p.name, mine });
+    }
+    return out;
+  });
+}
+
+async function endingView(user: string, view?: string): Promise<string> {
+  const rows = await endingRows(user, view);
+  if (!rows.length) return '';
+  const today = localDate(new Date());
+  const card = ({ m, mine }: (typeof rows)[number]) => {
+    const d = m.decision, s = m.suggested;
+    const why = [
+      ...(s ? [`根拠：${esc(s.source.title ?? s.source.uri)}${s.source.quote ? `「${esc(s.source.quote)}」` : ''}${s.endedOn ? `（${esc(s.endedOn)}に終わった）` : ''}`, `知らせた人：${esc(s.by.id)}（${esc(when(s.at))}）`] : []),
+      ...(m.due ? [`書かれている日（${esc(m.due.date)}）を過ぎています。済んだかどうかは確かめていません。`] : []),
+    ].join('<br>');
+    const form = mine
+      ? `<form method="post" action="/end-decide">${tokenField}<input type="hidden" name="id" value="${esc(d.id)}">
+         <span class="note">この日から無効：</span><input type="date" name="date" aria-label="この日から無効にする" value="${defaultEnd(m, today)}"${d.validFrom ? ` min="${nextDay(d.validFrom)}"` : ''}>
+         <button name="do" value="end">終わらせる</button> <button name="do" value="keep" class="sub" formnovalidate>まだ続いている</button></form>`
+      : '<p class="note">終わらせられるのは、「承認する人」に載っている人だけです。</p>';
+    return `<li><div class="t">${esc(d.label)} → <b>${esc(shownValue(d.value))}</b></div><div class="m">${esc(d.validFrom ?? '')}から有効<br>${why}</div>${form}</li>`;
+  };
+  return `<h2>終わっていそうな決定（${rows.length}件）</h2>
+<p class="note">「終わらせる」を押すまでは、いまの決定のままです。「まだ続いている」を押すと、同じ根拠ではもう出ません。</p>
+${byProject(rows, view, r => r.project, card)}`;
+}
+
+async function decideEnding(user: string, id: string, action: string, date: string): Promise<string> {
+  if (action === 'end') return endDecision(user, id, date);
+  if (action !== 'keep') return 'その操作はできません。';
+  return withStore(async db => {
+    const [d] = await db.query<{ label: string }>('select label from decisions where id = $1', [id]);
+    if (!d) return 'その決定は見つかりませんでした。';
+    if (FOLDER) await recordAndApply(db, FOLDER, { v: 1, type: 'end_kept', at: new Date().toISOString(), by: user, decisionId: id }, folderProjectIds());
+    else await keepGoing(db, id, user);
+    return `「${d.label}」は、まだ続いていると記録しました。`;
+  });
 }
 
 // Candidates read from documents (S20): a newer document says another amount was decided. Nothing is recorded until
@@ -308,7 +360,7 @@ async function decide(user: string, id: string, action: string, note?: string): 
 
 // ---- 案件（今の決め事、承認待ち、最近変わったこと） ----
 
-const CHANGED: Record<string, string> = { proposed: '候補が出た', approved: '承認された', rejected: '却下された', retired: '新しい決定に置き換わった', expired: '終わった' };
+const CHANGED: Record<string, string> = { proposed: '候補が出た', approved: '承認された', rejected: '却下された', retired: '新しい決定に置き換わった', expired: '終わった', end_suggested: '終わっていそうと知らせがあった', end_kept: 'まだ続いていると確かめた' };
 
 async function projectView(user: string, view?: string): Promise<string> {
   return view ? oneProject(user, view) : allProjects(user);
@@ -330,8 +382,10 @@ async function oneProject(user: string, id: string): Promise<string> {
     return { name: p?.name ?? id, now, pending: n, changes, notes };
   });
   const waiting = pending + fromDocs;
+  const ending = (await endingRows(user, id)).length;
   return `<h1>${esc(name)}</h1>
 ${waiting ? `<p class="warn">承認待ちが${waiting}件あります。<a href="/">読んで承認・却下する</a></p>` : '<p class="note">承認待ちはありません。</p>'}
+${ending ? `<p class="warn">終わっていそうな決定が${ending}件あります。<a href="/">確かめる</a></p>` : ''}
 <h2>今の決め事（${now.length}件）</h2>
 ${now.length ? `<ul class="plain">${now.map(d => `<li>${esc(d.label)}：<b>${esc(shownValue(parse(d.value)))}</b> <span class="note">${esc(d.valid_from ?? '')}から</span></li>`).join('')}</ul>` : '<p>まだありません。AI との会話で決まったことを候補にして、承認すると、ここに並びます。</p>'}
 <h2>最近変わったこと</h2>
@@ -565,6 +619,7 @@ const WHAT: Record<string, string> = {
   search_documents: 'AI が資料を探した',
   propose_decision: 'AI が決定の候補を記録した',
   create_project: 'AI が案件を作った',
+  suggest_end: 'AI が、終わっていそうな決定を知らせた',
   save_note: 'AI がチームのメモを残した',
   save_note_preview: 'AI が残すメモの文面を見せた（まだ保存していない）',
   copy_text: 'ほかの AI に貼る文面を作った',
@@ -574,6 +629,7 @@ const WHAT: Record<string, string> = {
 
 /** The plain words for one record in 「AI に渡したもの」 (a note shown for checking is not a note kept, #55). */
 export function whatHappened(tool: string, returned: any): string {
+  if (returned?.refused && tool === 'suggest_end') return 'AI が、終わっていそうな決定を知らせようとした（記録していない）';
   if (returned?.refused && tool.startsWith('propose_decision')) return 'AI が決定の候補を記録しようとした（記録していない）';
   if (returned?.refused && tool === 'create_project') return 'AI が案件を作ろうとした（作っていない）';
   return WHAT[tool === 'save_note' && returned?.preview ? 'save_note_preview' : tool] ?? 'その他';
@@ -900,6 +956,10 @@ export function startApprovalPage(user: string, onError: (e: unknown) => void): 
         }
         if (url.pathname === '/doc-decide') {
           const msg = await act(() => decideFromDoc(user, f.get('project') ?? '', f.get('doc') ?? '', Number(f.get('amount')), f.get('do') ?? '', cleanNote(f.get('note'))));
+          return page('/', await candidatesView(user, view, projects), msg);
+        }
+        if (url.pathname === '/end-decide') {
+          const msg = await act(() => decideEnding(user, f.get('id') ?? '', f.get('do') ?? '', f.get('date') ?? ''));
           return page('/', await candidatesView(user, view, projects), msg);
         }
         if (url.pathname === '/expire') {

@@ -3,6 +3,7 @@ import type { Db } from './db';
 import { aliasMap } from './adapters/folder';
 import { dateTopicOf, describeDateMention, describeMention, findDateConflicts, findDocCandidates, findMoneyConflicts, findOpenLines, moneyTopicOf, type DateConflict, type DocCandidate, type MoneyConflict } from './conflicts';
 import { decisionsFor, projectNamed } from './ledger';
+import { conditional, maybeEnded } from './endings';
 import { formatValue, moneyAmounts, normalize, yen } from './normalize';
 import { allowedProjectIds } from './permissions';
 import { asksForHistory, projectHistory } from './history';
@@ -219,6 +220,10 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     ...candidates.map(c => `${c.label}の${fmtValue(c)}は未承認の候補。現行として扱わない`),
     ...scheduled.map(s => `${s.label}は${s.validFrom}から${fmtValue(s)}に変わる（承認済み・適用前）`),
   ];
+  // Current decisions that may be over (SC-55): said as a fact; they go on applying until a person ends them.
+  const ending = maybeEnded(current, asOf, iso => localDate(iso)!).map(m => ({ id: m.decision.id, label: m.decision.label,
+    why: m.suggested ? `終わったとの記録があり、人の確認待ち（${m.suggested.source.title ?? m.suggested.source.uri}：${m.suggested.source.quote ?? ''}）` : `書かれている日（${m.due!.date}）を過ぎている` }));
+  const waiting = current.filter(d => d.status === 'approved' && conditional(d) && !ending.some(e => e.id === d.id)).map(d => d.label);
   const approvals = [...new Set(current.map(d => mmdd(localDate(d.approvedAt))))].filter(Boolean);
   const citation = current.length
     ? `${project.name}案件（${approvals.join('・')}承認記録）`
@@ -238,6 +243,8 @@ export async function buildContextPack(db: Db, adapters: SourceAdapter[], req: C
     conflicts,
     ...(dateConflicts.length ? { dateConflicts } : {}),
     docCandidates,
+    ...(ending.length ? { maybeEnded: ending.map(({ label, why }) => ({ label, why })) } : {}),
+    ...(waiting.length ? { conditional: waiting } : {}),
     ...(history ? { history } : {}),
     citation,
     ...(usedMemory ? { memoryLine: usedMemory } : {}),
